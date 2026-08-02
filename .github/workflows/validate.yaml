@@ -1,0 +1,33 @@
+name: validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate entries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: stable
+
+      # OKF conformance, using RunLore's own validator so this bundle is judged by
+      # exactly the code that will load it. Scoped to playbooks/ rather than the repo
+      # root: the loader's reserved-file list covers index.md, log.md and README.md,
+      # but not CONTRIBUTING.md, which would otherwise be read as a malformed entry.
+      - name: lore validate-kb
+        run: go run github.com/Smana/runlore/cmd/lore@latest validate-kb playbooks
+
+      # The commons-specific constraints validate-kb has no opinion about, because
+      # they are perfectly legitimate in a private catalog and wrong only here:
+      # resource-less, Playbook-only, and a mandatory `# Not covered` section.
+      - name: commons constraints
+        run: python3 hack/check-entries.py playbooks
