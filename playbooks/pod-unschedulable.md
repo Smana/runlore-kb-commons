@@ -43,7 +43,9 @@ or placement, and they add up to the cluster size.
    `kubectl get nodes -l <selector>` — an empty result is the whole story.
 4. If a cluster autoscaler or provisioner is in play, read its logs/events. It records why it
    did **not** add a node (no matching node group, quota, instance type unavailable), which
-   is otherwise invisible.
+   is otherwise invisible. When the tally says `Insufficient <resource>` and no node ever
+   appears, that decision is the whole incident — the autoscaler-provisioning playbook takes
+   it from here.
 5. Check namespace limits: `kubectl -n <ns> describe resourcequota` and `limitrange`. A quota
    rejection usually blocks pod *creation* rather than scheduling, but a `LimitRange` default
    can inflate requests beyond what any node has.
@@ -53,6 +55,7 @@ or placement, and they add up to the cluster size.
 - Requests raised (often via a chart default) beyond what the current node sizes can hold.
 - The cluster is genuinely at capacity and the autoscaler cannot add nodes — quota exhausted,
   instance type unavailable in the zone, or no node group matches the pod's constraints.
+  Diagnosing that decision is the autoscaler-provisioning playbook, not this one.
 - A `nodeSelector` or `nodeAffinity` referencing a label that was renamed or a node pool that
   was removed.
 - Taints added to a node pool without adding the matching tolerations to the workloads that
@@ -82,7 +85,8 @@ or placement, and they add up to the cluster size.
 - **Unbound PVCs**, which also hold a pod Pending but for a different reason.
 - **Pods that scheduled and then failed** — crash loops, image pulls, probes.
 - **Cluster autoscaler and Karpenter configuration**, node group design, and instance-type
-  selection.
+  selection. Why the autoscaler declined to provision at all — an empty requirement
+  intersection, a NodePool limit reached, a cloud refusal — has its own playbook.
 - **Right-sizing requests for a specific workload** — that needs the workload's real usage,
   not a rule of thumb.
 - **Priority and preemption behaviour**, which changes what "unschedulable" means.

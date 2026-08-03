@@ -44,7 +44,8 @@ The `Init:N/M` counter tells you exactly which one is stuck: the failing contain
 - A permission error writing to a shared `emptyDir` after `runAsNonRoot`/`fsGroup` changed —
   the init container writes as one UID and the app container reads as another.
 - A missing ConfigMap/Secret referenced by the init container; the pod never leaves
-  `PodInitializing` and only events say why.
+  `PodInitializing` and only events say why. A missing *key* inside an object that does
+  exist is the `CreateContainerConfigError` playbook, applied to an init container.
 - Init container image tag wrong or not pushed.
 
 # Resolution
@@ -69,6 +70,8 @@ The `Init:N/M` counter tells you exactly which one is stuck: the failing contain
   works normally there.
 - **`Init:ImagePullBackOff`**, which is the image-pull playbook applied to an init container.
 - **Pods stuck `Pending`**, which have not been scheduled and have not started init at all.
+- **Diagnosing the dependency** a wait-for-dependency init container is polling. That it
+  loops is this playbook; why the thing it polls is down is the upstream-dependency playbook.
 - **Writing or fixing the migration itself**, or choosing a migration strategy for a
   multi-replica rollout.
 - Vault/secrets-operator agent configuration specifics.
