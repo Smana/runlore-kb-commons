@@ -10,7 +10,8 @@ description: Generic, vendor-neutral OKF playbooks for common Kubernetes and Git
 An [OKF](https://github.com/GoogleCloudPlatform/knowledge-catalog) bundle of **generic**
 playbooks covering failure *classes* that every Kubernetes platform hits: GitOps
 reconciliation failures, workload crash/OOM/probe problems, storage, networking,
-certificates, and node health.
+certificates, node health and autoscaling, the infrastructure control planes that provision
+what workloads depend on, and attributing a failure to the change that caused it.
 
 Point a deployment at it (`catalog.dir`) — on its own, or alongside your own catalog — so
 `kb_search` returns something useful before you have written a single entry of your own.
@@ -64,6 +65,8 @@ rather than implying a standard exists.
 - [Pod Running but never Ready because the readiness probe fails](playbooks/readiness-probe-failure.md)
 - [Pod stuck in ImagePullBackOff or ErrImagePull](playbooks/imagepullbackoff.md)
 - [Pod blocked in Init state because an init container fails](playbooks/init-container-failure.md)
+- [Container stuck CreateContainerConfigError because a referenced Secret or ConfigMap key is missing](playbooks/container-config-error-missing-key.md)
+- [Workload failing because an upstream dependency it calls is down](playbooks/upstream-dependency-down.md)
 
 ### Storage
 
@@ -76,6 +79,7 @@ rather than implying a standard exists.
 - [In-cluster DNS resolution failures via CoreDNS](playbooks/dns-resolution-failure.md)
 - [Traffic silently dropped by a NetworkPolicy](playbooks/networkpolicy-denial.md)
 - [Service has no endpoints so traffic to it fails](playbooks/service-no-endpoints.md)
+- [Pod stuck ContainerCreating because the CNI has no IP address to allocate](playbooks/cni-ip-address-exhaustion.md)
 
 ### Certificates
 
@@ -88,6 +92,15 @@ rather than implying a standard exists.
 - [Node under memory pressure evicting pods](playbooks/node-memory-pressure-eviction.md)
 - [Node under disk pressure evicting pods and refusing image pulls](playbooks/node-disk-pressure-eviction.md)
 - [Pod stuck Pending because the scheduler finds no suitable node](playbooks/pod-unschedulable.md)
+- [Node autoscaler fails to provision capacity so pods stay Pending](playbooks/node-autoscaler-provisioning-failure.md)
+
+### Infrastructure control planes
+
+- [Crossplane managed resource stuck Synced=False or Ready=False](playbooks/crossplane-managed-resource-not-ready.md)
+
+### Cross-cutting
+
+- [Attributing a broken workload to the change that caused it](playbooks/attributing-failure-to-a-change.md)
 
 ## Contributing
 
