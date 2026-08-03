@@ -36,9 +36,10 @@ belong to this playbook.
    cause faster than any one workload's logs — several unrelated workloads failing in the
    same minute is never a bug in all of them.
 2. Take the host and port out of the failing logs and turn it into an object:
-   `kubectl -n <ns> get svc <name>` then `kubectl -n <ns> get endpoints <name>`. An empty
-   endpoint list confirms the dependency has no ready backends and closes the investigation
-   on the caller's side.
+   `kubectl -n <ns> get svc <name>`, then
+   `kubectl -n <ns> get endpointslice -l kubernetes.io/service-name=<name>` (or the older
+   `get endpoints <name>`, still served but deprecated). An empty endpoint list confirms the
+   dependency has no ready backends and closes the investigation on the caller's side.
 3. From here, **treat the dependency as its own incident**: are its pods running and ready,
    did they restart, were they evicted, is its volume full, did it lose quorum or a leader.
    Whatever its symptom is, that symptom has its own playbook.

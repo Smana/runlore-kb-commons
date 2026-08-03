@@ -113,8 +113,9 @@ These are the ways the attribution goes wrong, which matter more than the ways i
 - **Bisecting inside a release** to find which application commit is at fault.
 - **Cloud-provider change history**, which is frequently decisive and lives entirely outside
   Kubernetes. Know that it is a source; querying it is out of scope here.
-- **Drift correction semantics.** A controller reverting a manual change is itself a change,
-  and the GitOps playbooks cover why it happens.
+- **Drift correction semantics** — what a controller re-applies, what pruning deletes, and
+  when. That a controller reverting a manual change is itself a change is in scope here; the
+  mechanics are not.
 - **Retention limits.** Old ReplicaSets are garbage-collected by
   `revisionHistoryLimit` and Helm history is truncated, so an old-enough change may leave no
   trace in the cluster at all — Git is then the only record.

@@ -2,7 +2,7 @@
 type: Playbook
 title: Pod stuck ContainerCreating because the CNI has no IP address to allocate
 description: A pod is scheduled onto a node and never starts - it stays ContainerCreating with repeated FailedCreatePodSandBox events whose CNI error says no addresses are available - because the node's IPAM pool or the cluster's address range is exhausted. The shortage is usually node-scoped, so the same workload runs fine everywhere else.
-tags: [network, cni, ipam, ip-exhaustion, address-pool, ContainerCreating, FailedCreatePodSandBox, sandbox, cilium, calico, aws-vpc-cni, podCIDR, maxPods, eni, subnet, daemonset, KubeContainerWaiting, KubePodNotReady, KubeDaemonSetRolloutStuck, KubeDeploymentReplicasMismatch]
+tags: [network, cni, ipam, ip-exhaustion, address-pool, ContainerCreating, FailedCreatePodSandBox, sandbox, cilium, calico, aws-vpc-cni, podCIDR, maxPods, subnet, daemonset, KubeContainerWaiting, KubePodNotReady, KubeDaemonSetRolloutStuck, KubeDeploymentReplicasMismatch]
 timestamp: "2026-08-03"
 status: active
 last_validated: "2026-08-03"
@@ -104,8 +104,7 @@ DaemonSet — which, as below, is the case that cannot resolve itself.
 - **Pods stuck `Pending` with `FailedScheduling`** — no node assigned at all. See the
   unschedulable playbook, and the autoscaler playbook when no node ever appears.
 - **`ContainerCreating` caused by storage**, which shows `FailedMount` or
-  `FailedAttachVolume` rather than `FailedCreatePodSandBox`. Same pod state, unrelated cause;
-  the storage playbooks cover it.
+  `FailedAttachVolume` rather than `FailedCreatePodSandBox`. Same pod state, unrelated cause.
 - **Other `FailedCreatePodSandBox` causes** — a missing or crashed CNI plugin, a container
   runtime failure, a mutating webhook injecting a sidecar that cannot start.
 - **Traffic dropped after the pod has an address.** That is policy or routing — see the
