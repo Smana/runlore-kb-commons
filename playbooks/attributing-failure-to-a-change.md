@@ -41,10 +41,13 @@ This entry does not diagnose any symptom. It decides what to blame, and then han
    the release is owned by a controller, so cross-check what the controller believes it
    applied rather than trusting the revision alone.
 5. **Read the revision the GitOps controller actually applied, not the branch head.** Flux
-   exposes `.status.lastAppliedRevision` on Kustomizations and HelmReleases; Argo CD exposes
-   `.status.sync.revision` with the operation's start and finish times. When a reconciler is
-   stalled the cluster runs an older commit than Git shows — and that gap is sometimes the
-   incident itself rather than a detail of it.
+   exposes `.status.lastAppliedRevision` on Kustomizations; on HelmReleases that field is
+   gone from the v2 API — read the last entry of `.status.history` and, for a failed
+   attempt, `.status.lastAttemptedRevision`. Argo CD exposes `.status.sync.revision`, with
+   the operation's start and finish times under `.status.operationState` and previously
+   deployed revisions in `.status.history`. When a reconciler is stalled the cluster runs an
+   older commit than Git shows — and that gap is sometimes the incident itself rather than a
+   detail of it.
 6. **Hunt the changes that leave no rollout behind**, because step 2 cannot see them:
    - **A mutable tag re-pushed.** The pod spec is byte-identical and the running image is not.
      Compare `.status.containerStatuses[].imageID` — a digest — across pods and across
