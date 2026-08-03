@@ -10,13 +10,18 @@ last_validated: "2026-08-03"
 
 # Symptom
 
-`kubectl get managed` (Crossplane installs a `managed` category covering every provider's
-resources) lists SYNCED and READY per object. Two failures share that screen and have almost
-nothing in common:
+`kubectl get managed -A` (providers register their resources in a `managed` category) lists
+SYNCED and READY per object. Pass `-A`: Crossplane v2 made managed resources namespaced, so
+without it you see only the current namespace; where they are still cluster-scoped it costs
+nothing. Two failures share that screen and have almost nothing in common:
 
 - **`SYNCED=False`** — Crossplane could not reach the provider API, or the API rejected the
   request. The condition reason is `ReconcileError` and its message carries the provider's
-  error verbatim. **Nothing was created.** Waiting never helps.
+  error verbatim. Waiting never helps. **This does not mean nothing exists.** It means the
+  last reconcile failed, which is a different claim: a resource that synced once and now
+  fails on update has a live external object behind it. Read `.status.atProvider` for an
+  external ID before assuming otherwise — that one reading is what stands between you and
+  deleting a database that is currently serving traffic (see Resolution).
 - **`SYNCED=True, READY=False`** — the request was accepted and the external object exists
   but is not usable yet: still provisioning, or provisioned into a failed state. Waiting is
   sometimes exactly right here.
@@ -89,7 +94,11 @@ is the *consumer's* alert: a pod stuck waiting on a connection secret that was n
   that deletes the external object too — and if it is a database, a bucket, or a key, the
   retry is not free. Check the deletion and management policies first, every time.
 - Quota — remove the stale objects the cap is counting (the leftovers of previous rotations
-  are the usual suspects) or raise the cap deliberately.
+  are the usual suspects) or raise the cap deliberately. **Prove an object is unused before
+  deleting it**, from its own usage record on the provider side rather than from its age or
+  its name. These are live cloud objects, not Kubernetes ones: deleting the wrong one is an
+  immediate outage in whatever still uses it, and no reconcile brings it back. Raising the
+  cap is the reversible move; deleting is not.
 - Credentials — fix the ProviderConfig or the identity binding once; everything that provider
   owns recovers together.
 - Invalid or immutable field — correct it in Git. If the field is immutable externally, the

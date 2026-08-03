@@ -86,7 +86,10 @@ These are the ways the attribution goes wrong, which matter more than the ways i
 # Resolution
 
 - Once attributed, **revert that change first and diagnose afterwards.** Reverting is
-  reversible; a forward fix written under pressure is not.
+  reversible; a forward fix written under pressure is not — with one exception to settle
+  before you move. A change that has already migrated data or altered a schema is frequently
+  not reversible at all, and rolling it back can cost more than the outage did. Establish
+  that for anything stateful first; the rest of this list assumes you have.
 - Revert where the controller reads from. Under GitOps, `kubectl rollout undo` and
   `helm rollback` are erased at the next reconcile — use them only to buy minutes, and say
   out loud that you did, so the next responder is not surprised when it comes back.

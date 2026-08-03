@@ -18,8 +18,11 @@ Three readings pin it down immediately, and together they exclude most other fai
 
 - the pod **has a node** — this is not a scheduling problem;
 - the image is **already pulled** — this is not `ImagePullBackOff`;
-- the restart count is **0** and there are no logs at all, not even with `--previous`. The
-  container was never created, so every piece of evidence is in events.
+- on a first start, the restart count is **0** and there are no logs at all, not even with
+  `--previous`. The container was never created, so every piece of evidence is in events.
+  A container that ran *before* the key went missing breaks this third reading: it restarts,
+  fails to be recreated, and `--previous` still holds the logs of the instance that worked.
+  A non-zero restart count here means the reference used to resolve — so ask what removed it.
 
 `kubectl -n <ns> describe pod <pod>` carries the answer verbatim, in one of three shapes:
 
@@ -84,6 +87,10 @@ reason — a bad mount, a name collision. Different halves of the same step.
 - **Fix the producer, not the Secret.** Free the quota by deleting the stale credential the
   rotation left behind, restore the producer's auth, or correct its configuration; then let
   it reconcile and confirm the key appears.
+- **Before deleting any credential, prove it is the stale one** — from its last-used record
+  on the provider, never from its age or its name. The two look alike from Kubernetes, the
+  live one is often the older one, and deleting it takes down every workload still holding
+  it. This is a cloud object, not a Kubernetes one: no reconcile brings it back.
 - Hand-writing the missing key does restore service and is a legitimate stopgap during an
   outage — but say plainly that it is a mitigation. It will be overwritten at the next
   reconcile, and it removes the only visible evidence that the producer is broken. Fix the

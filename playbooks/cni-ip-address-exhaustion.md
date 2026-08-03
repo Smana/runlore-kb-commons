@@ -34,13 +34,16 @@ DaemonSet — which, as below, is the case that cannot resolve itself.
    exhaustion from every other sandbox failure — a missing plugin binary, a crashed CNI
    agent, an injected sidecar that cannot start — and it usually names the pool that is full.
 2. **Is it one node or all of them?** `kubectl get pods -A -o wide` and look at where the
-   stuck pods sit. IPAM is allocated per node, so a subset of nodes is the normal picture and
-   points at that node's pool. Every node at once means the cluster range or the underlying
+   stuck pods sit. Most plugins allocate per node, so a subset of nodes is the normal picture
+   and points at that node's pool; where the pool is cluster-wide instead, the shortage
+   appears everywhere at once. Every node at once means the cluster range or the underlying
    subnet is exhausted, which is a larger problem with a different fix.
 3. Count what the node actually holds:
-   `kubectl get pods -A --field-selector spec.nodeName=<node> --no-headers | wc -l` against
-   `kubectl get node <node> -o jsonpath='{.status.allocatable.pods}'`. At the cap, the CNI is
-   reporting a sizing decision honestly. Well under the cap with no addresses left means
+   `kubectl get pods -A --no-headers --field-selector spec.nodeName=<node>,status.phase!=Succeeded,status.phase!=Failed | wc -l`
+   against `kubectl get node <node> -o jsonpath='{.status.allocatable.pods}'`. Exclude the
+   terminated phases — a completed Job keeps its Pod object but holds neither a scheduling
+   slot nor an address, so counting them reads a half-empty node as full. At the cap, the CNI
+   is reporting a sizing decision honestly. Well under the cap with no addresses left means
    allocations are leaking, or the per-node block is smaller than the pod cap.
 4. Look for the structural mismatch, because it is the cause that recurs: the addresses the
    plugin can supply per node must be at least the node's `maxPods`. When `maxPods` is larger,
@@ -78,9 +81,11 @@ DaemonSet — which, as below, is the case that cannot resolve itself.
 # Resolution
 
 - **Reversible first — get the workload running elsewhere.** Delete the stuck pod so it
-  reschedules; it never started, so nothing is lost. Cordoning the affected node stops new
-  pods landing on it while you work. Neither helps a DaemonSet pod: there you must free an
-  address on that node, usually by evicting a pod that has no reason to be there.
+  reschedules; the container never started, so no in-flight work is lost — but confirm a
+  controller owns it first. A bare Pod, or a Job pod that has used up its `backoffLimit`,
+  does not come back when you delete it. Cordoning the affected node stops new pods landing
+  on it while you work. Neither helps a DaemonSet pod: there you must free an address on that
+  node, usually by evicting a pod that has no reason to be there.
 - Reclaim leaked addresses by restarting the CNI agent on the affected node — most plugins
   reconcile their allocation state against running pods on start. Do one node and verify
   before doing the fleet; on some plugins this is disruptive to in-flight connections.

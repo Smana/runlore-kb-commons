@@ -41,12 +41,13 @@ are a local convention, not a standard.
 3. **Karpenter — are the provisioning objects themselves healthy?**
    `kubectl get nodepool`, `kubectl get nodeclaim`, and the NodeClass kind your provider
    installs. A NodePool whose NodeClass is not Ready provisions nothing and is completely
-   silent from the pod's side. (Karpenter v1 renamed `Provisioner` to `NodePool` and `Machine`
-   to `NodeClaim`; older installs show the older kinds.)
+   silent from the pod's side. (The `Provisioner` → `NodePool` and `Machine` → `NodeClaim`
+   rename landed in Karpenter v0.32 with the v1beta1 APIs, which v1.0 later promoted to v1;
+   installs older than that show the older kinds.)
 4. **Karpenter — a NodeClaim that exists is a different failure from no NodeClaim at all.**
    `kubectl describe nodeclaim <name>`:
    - `Launched=False` — the cloud API refused the instance. Capacity, quota, permissions, or
-     an invalid subnet/AMI/launch configuration.
+     an invalid NodeClass — subnet, image, or launch configuration.
    - `Launched=True, Registered=False` — the machine booted and never joined the cluster.
      Bootstrap data, security groups, cluster endpoint, or node identity. Nothing about this
      is a capacity problem, and treating it as one wastes the incident.
@@ -57,9 +58,9 @@ are a local convention, not a standard.
    demanding an architecture, a zone, or a capacity type the pool does not offer yields an
    empty set of viable instance types and therefore no node — with no error on either object.
 7. Only now look at the cloud. Insufficient-capacity for one instance type in one zone is
-   real, common, and transient; account quotas (vCPU per family, addresses, volumes) are real
-   and not transient. A pool restricted to a single instance family has nothing to fall back
-   to when its type is unavailable.
+   real, common, and transient; quotas on the account, project, or subscription (vCPU per
+   family, addresses, volumes) are real and not transient. A pool restricted to a single
+   instance family has nothing to fall back to when its type is unavailable.
 
 # Common causes
 
@@ -71,11 +72,13 @@ are a local convention, not a standard.
 - Cloud insufficient-capacity for the requested type and zone. Karpenter marks that type
   unavailable for a short window and tries alternatives — if the pool allows only one family,
   there are no alternatives.
-- Account or region quota exhausted (vCPU, addresses, volumes, network interfaces).
-- An invalid NodeClass or launch template: a deleted subnet, an AMI that no longer exists, a
-  renamed security group, an instance profile missing permissions.
+- A quota exhausted on the account, project, or subscription, or in one region (vCPU,
+  addresses, volumes, network interfaces).
+- An invalid NodeClass or launch configuration: a deleted subnet, an image that no longer
+  exists, a renamed firewall rule, a node identity missing permissions. The field names are
+  provider-specific; the failure is not.
 - Instances launch and never register: wrong cluster endpoint or CA in the bootstrap data, a
-  security group blocking the API server, or the node identity not authorised to join.
+  firewall rule blocking the API server, or the node identity not authorised to join.
 - The autoscaler is itself down, unauthenticated, or stuck on leader election. Nothing scales
   anywhere, which is the cluster-wide version of this symptom.
 - Consolidation or disruption removing nodes as fast as they are added. The tell here is
@@ -93,7 +96,7 @@ are a local convention, not a standard.
   to bound spend; moving it is a decision, not a fix.
 - Reduce a request that exceeds the largest permitted instance. That is a workload change and
   no infrastructure change substitutes for it.
-- Repair an invalid NodeClass in Git — subnet, image, security group, instance profile.
+- Repair an invalid NodeClass in Git — subnet, image, firewall rule, node identity.
 - For registration failures the Node object never exists, so cluster-side debugging has
   nothing to look at. The evidence is the instance's own boot and kubelet logs.
 - Manually adding a node, or scaling a static node group, unblocks the workload while you fix
