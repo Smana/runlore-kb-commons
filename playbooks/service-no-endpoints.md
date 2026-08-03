@@ -66,6 +66,9 @@ reachability are separate layers, and only the second one is broken.
 # Not covered
 
 - **DNS resolution failures.** If the name does not resolve, endpoints are not the problem.
+- **Entering from the caller rather than from the Service.** When what you have is an
+  application log repeating `connection refused` against one host and port, the
+  upstream-dependency playbook starts there and arrives here.
 - **Diagnosing why the backing pods are unready** — readiness-probe, crash-loop, and
   scheduling playbooks cover that.
 - **Ingress controller configuration**, TLS termination, and path routing above the Service.

@@ -40,8 +40,10 @@ Secret, command args — usually landed in the preceding minutes.
 
 - Application startup error introduced by the new image (bad migration, missing dependency,
   failed self-check).
-- A required environment variable, ConfigMap key, or Secret key is missing or renamed. The
-  pod fails to start at all and the event says so.
+- A required environment variable is missing or renamed, so the process reads it, dislikes
+  what it finds, and exits. A missing ConfigMap or Secret **key** is a different failure that
+  does not crash-loop: the container is never created, the restart count stays 0, and the pod
+  waits in `CreateContainerConfigError`. That has its own playbook.
 - Wrong `command`/`args` after a base-image change (entrypoint moved, shell absent in a
   distroless image).
 - The container cannot reach a dependency at startup and exits rather than retrying —
@@ -68,6 +70,9 @@ Secret, command args — usually landed in the preceding minutes.
   not a crash loop. Restart count stays at zero, which is the distinguishing signal.
 - **`ImagePullBackOff` / `ErrImagePull`.** The container never started, so there are no
   previous logs to read.
+- **`CreateContainerConfigError`** from a missing Secret or ConfigMap key. The container is
+  never created either, so the restart count stays 0 and there are no logs at all — the
+  opposite signal from a crash loop, and its own playbook.
 - **Init-container failures**, which show `Init:CrashLoopBackOff` and need
   `logs -c <init-container>`.
 - **Node-level causes** (kubelet restarting containers, disk pressure eviction) — those hit

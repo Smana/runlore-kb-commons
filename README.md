@@ -2,8 +2,9 @@
 
 A shared, vendor-neutral catalog of **generic** SRE playbooks in [OKF](https://github.com/GoogleCloudPlatform/knowledge-catalog)
 format, covering failure *classes* every Kubernetes platform hits: GitOps reconciliation
-failures, workload crash/OOM/probe problems, storage, networking, certificates, and node
-health.
+failures, workload crash/OOM/probe problems, storage, networking, certificates, node health
+and autoscaling, the infrastructure control planes that provision what workloads depend on,
+and attributing a failure to the change that caused it.
 
 It exists so a fresh [RunLore](https://github.com/Smana/runlore) deployment has something to
 ground an investigation on **before** you have curated a single entry of your own.

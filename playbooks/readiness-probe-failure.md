@@ -73,5 +73,7 @@ Zero restarts is what separates this from a crash loop. If restarts are climbing
 - **Pods stuck `Pending`** — never scheduled, so no probe has run yet.
 - **`Init:` states.** An init container that never finishes means the main container has not
   started at all.
-- **Diagnosing the dependency** a readiness endpoint is waiting on.
+- **Diagnosing the dependency** a readiness endpoint is waiting on. When several unrelated
+  workloads fail readiness in the same minute against the same host, the upstream-dependency
+  playbook identifies it.
 - Service mesh probe rewriting and sidecar startup ordering specifics.
