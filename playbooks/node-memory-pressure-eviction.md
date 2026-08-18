@@ -5,7 +5,7 @@ description: A node reports MemoryPressure and the kubelet evicts pods with reas
 tags: [node, memory, pressure, eviction, Evicted, overcommit, requests, limits, qos, BestEffort, Burstable, kube-reserved, NodeMemoryHighUtilization, NodeMemoryMajorPagesFaults, KubeNodeNotReady, KubePodNotReady, KubeDeploymentReplicasMismatch]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-08-18"
 ---
 
 # Symptom
@@ -26,8 +26,20 @@ wastes the incident.
    `Conditions` and the `Events` block, which records eviction decisions.
 2. Rank actual consumption on that node: `kubectl top pods -A --sort-by=memory` filtered to
    the node, or
-   `sum by (pod) (container_memory_working_set_bytes{node="<node>"})`.
+   `topk(5, max by (namespace,pod) (container_memory_working_set_bytes{node="<node>",container!=""}))`.
    The top consumer is the subject of the investigation.
+
+   **Use `max by`, and keep `container!=""`.** cadvisor exports every pod twice: once per
+   container, and again as a pod-level rollup carrying `container=""`. `sum` over both counts
+   the pod twice — a measured case reported a 17.1 GB pod as 32.48 GB, and the same query
+   across a node returned 50.2 GB of pods on a 33 GB node. A cluster running two
+   kube-state-metrics replicas doubles `kube_*` series the same way.
+
+   Sanity-check the result against `node_memory_MemTotal_bytes`: no pod, and no sum of pods,
+   can exceed it. If a figure says otherwise the query is wrong, not the node. For "was this
+   node actually out of memory", read `node_memory_MemAvailable_bytes` — container metrics
+   cannot answer it, and a fast allocation can exhaust a node between two 30s scrapes, so
+   healthy MemAvailable at the last sample before an OOM is normal rather than contradictory.
 3. Compare consumption with **requests**, not limits:
    `kubectl describe node <node>` prints allocated resources and the request totals. A node
    whose memory requests sum well below its capacity while usage is at capacity is
