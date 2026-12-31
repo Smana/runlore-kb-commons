@@ -1,86 +1,76 @@
 ---
 type: Playbook
-title: In-cluster DNS resolution failures via CoreDNS
-description: Workloads fail to resolve service names - CoreDNSErrorsHigh, CoreDNSLatencyHigh, CoreDNSDown or CoreDNSForwardErrorsHigh fire - and applications log no such host or i/o timeout against cluster and external names alike.
-tags: [dns, coredns, kube-dns, resolution, ndots, resolv.conf, forward, upstream, CoreDNSDown, CoreDNSErrorsHigh, CoreDNSLatencyHigh, CoreDNSForwardErrorsHigh, CoreDNSForwardLatencyHigh, KubePodNotReady, TargetDown]
+title: In-cluster DNS resolution failing with NXDOMAIN, SERVFAIL or no such host via CoreDNS
+description: Workloads cannot resolve names (no such host, SERVFAIL, Temporary failure in name resolution) because CoreDNS is down, has no ready endpoints, forwards to a broken upstream, loops, or is blocked by a NetworkPolicy; CoreDNSDown, CoreDNSErrorsHigh or CoreDNSForwardErrorsHigh fire.
+tags: [dns, coredns, kube-dns, resolution, nxdomain, servfail, resolv.conf, forward, upstream, loop, corefile, networkpolicy, port-53, CoreDNSDown, CoreDNSErrorsHigh, CoreDNSForwardErrorsHigh, CoreDNSForwardHealthcheckFailureCount, KubePodNotReady, TargetDown]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-Applications log `no such host`, `SERVFAIL`, `Temporary failure in name resolution`, or
-`i/o timeout` on DNS. The community CoreDNS mixin alerts fire — `CoreDNSDown`, `CoreDNSErrorsHigh`,
-`CoreDNSLatencyHigh`, `CoreDNSForwardErrorsHigh`, `CoreDNSForwardLatencyHigh`.
+Applications log `no such host`, `SERVFAIL`, `NXDOMAIN` or `Temporary failure in name
+resolution`. The community CoreDNS mixin fires `CoreDNSDown`, `CoreDNSErrorsHigh` (SERVFAIL
+share of `coredns_dns_responses_total`) or `CoreDNSForwardErrorsHigh`. At the workload it looks
+like readiness failures, dependency timeouts and 5xx across unrelated services at once:
+**breadth is the signal.**
 
-DNS failures rarely look like DNS failures at the workload: they present as readiness
-failures, connection timeouts to dependencies, and 5xx across unrelated services at once.
-**Breadth is the diagnostic signal** — many unrelated workloads degrading together points at
-DNS or the network long before it points at any one application.
+This entry is about answers that are wrong or missing. Slow answers and timeouts under load
+(latency alerts, `i/o timeout`, conntrack or packet-rate limits) are the CoreDNS overload
+playbook.
 
 # Investigate
 
-1. Reproduce from inside a pod, and test both a cluster name and an external one — the split
-   tells you whether it is CoreDNS itself or its upstream:
-   ```
-   kubectl -n <ns> exec <pod> -- nslookup kubernetes.default.svc.cluster.local
-   kubectl -n <ns> exec <pod> -- nslookup example.com
-   ```
-2. CoreDNS pod health: `kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide`.
-   Restarts, OOMKills, and pods concentrated on one node are all meaningful.
-3. `kubectl -n kube-system logs -l k8s-app=kube-dns --tail=200` — look for
-   `plugin/errors`, `i/o timeout` on forwards, and `Loop ... detected` (a forward loop makes
-   CoreDNS crash-loop on startup).
-4. Confirm the Service is backed:
-   `kubectl -n kube-system get endpointslice -l kubernetes.io/service-name=kube-dns`. No ready
-   endpoints means every lookup in the cluster fails regardless of CoreDNS's own health.
-5. `kubectl -n kube-system get configmap coredns -o yaml` — read the Corefile, especially
-   the `forward . <upstream>` line and any `rewrite`/`hosts` stanzas. Check whether it was
-   changed recently.
-6. Check the client's `/etc/resolv.conf`
-   (`kubectl -n <ns> exec <pod> -- cat /etc/resolv.conf`) — `ndots:5` is the default and
-   means every unqualified external name is tried against the search domains first,
-   multiplying query volume and latency.
-7. Rule out a policy denial: a NetworkPolicy in the workload's namespace that omits UDP/TCP
-   port 53 egress to kube-system blocks DNS for that namespace only.
+1. **Cluster names, external names, or both?** By hand from an affected pod:
+   `nslookup kubernetes.default.svc.cluster.local` and `nslookup example.com`. Cluster names
+   failing points at CoreDNS or its Service; only external names failing points at the
+   upstream. `query_metrics` on `coredns_dns_responses_total` by `rcode` gives the same split
+   cluster-wide.
+2. **Are CoreDNS pods running and backed by the Service?** `pod_status` in `kube-system`
+   (label `k8s-app=kube-dns`): restarts, OOMKills, all replicas on one node.
+   `list_resources` / `resource_spec` on the `kube-dns` EndpointSlice: no ready endpoints
+   means every lookup fails whatever CoreDNS's own health.
+3. **Read CoreDNS's logs.** `pod_logs` in `kube-system` if it is in
+   `investigation.pod_log_namespaces`: `plugin/errors` lines, upstream errors on `forward`, and
+   `Loop (...) detected`, which makes CoreDNS crash-loop at start.
+4. **Read the Corefile and its history.** `resource_spec` on ConfigMap `kube-system/coredns`:
+   the `forward . <upstream>` line, `rewrite`, `hosts` and stub zones. `what_changed` or
+   `workload_ownership` shows whether a GitOps change touched it.
+5. **Rule out a policy denial.** `network_drops` for the affected namespace: dropped UDP or
+   TCP 53 to `kube-system` means a NetworkPolicy without a DNS egress rule. Only that
+   namespace breaks, which makes it look application-specific.
+6. **Check the client's resolver config.** By hand, `cat /etc/resolv.conf` in the pod; a custom
+   `dnsPolicy` or `dnsConfig` can point it away from the cluster DNS Service.
 
 # Common causes
 
-- CoreDNS under-replicated or CPU-throttled for the cluster's query rate; latency rises
-  before errors do.
-- Upstream resolver unreachable or slow, so external names fail while cluster names work.
-- A Corefile change — wrong forward target, a `hosts` or `rewrite` stanza, or a
-  configuration that creates a resolution loop.
-- NetworkPolicy denying egress to port 53 in a namespace that recently adopted a default
-  deny policy. Only that namespace breaks, which makes it look application-specific.
-- Node-local DNS cache (when deployed) unhealthy on specific nodes — failures follow node
-  placement, not workload.
-- `ndots:5` plus a hot external hostname producing several failed lookups per real one,
-  saturating CoreDNS.
-- CoreDNS pods OOMKilled under query load, so the failure is intermittent and correlates
-  with traffic.
+- **CoreDNS down or crash-looping** after a bad Corefile, a forward loop or an OOMKill.
+- **No ready endpoints** behind the `kube-dns` Service (all replicas unready, or a selector
+  change).
+- **Upstream resolver unreachable or failing**, so external names fail and cluster names work.
+- **A forward loop**: the node's `/etc/resolv.conf` points at a local stub resolver (for
+  example systemd-resolved's `127.0.0.53`) that CoreDNS inherits; the kubelet needs
+  `--resolv-conf /run/systemd/resolve/resolv.conf` on such hosts.
+- **A Corefile change**: wrong forward target, a `rewrite` or `hosts` stanza.
+- **NetworkPolicy** denying port 53 egress in a namespace that just adopted default deny.
+- **Node-local DNS cache unhealthy on some nodes**: failures follow node placement.
 
 # Resolution
 
-- **Restore capacity first** if CoreDNS is saturated or crash-looping: scale replicas up,
-  raise its memory limit, spread it across nodes. Reversible and fast.
-- **Revert a recent Corefile change** in Git if the timeline points there; a loop or bad
-  forward target is a config bug, not a capacity problem.
-- Add the missing port-53 egress rule when a NetworkPolicy is the cause. Every default-deny
-  namespace needs an explicit DNS egress rule.
-- For `ndots` amplification, set `dnsConfig.options` `ndots: 1` on the noisy workload, or
-  fully qualify hot external names with a trailing dot.
-- Fix an unhealthy upstream resolver or node-local cache; those are infrastructure
-  incidents, and the cluster is only reporting them.
+- **Restore CoreDNS** if it is down: revert the Corefile change in Git, fix the loop, raise
+  the memory limit after an OOMKill.
+- **Fix the upstream** when only external names fail; that is an infrastructure incident the
+  cluster is reporting.
+- **Add the DNS egress rule** to the NetworkPolicy: UDP and TCP 53 to the cluster DNS pods.
+  Every default-deny namespace needs one.
+- **Restart an unhealthy node-local cache** on the nodes where failures cluster.
 
 # Not covered
 
-- **External DNS records and public zones** — records created by external-dns, registrar
-  delegation, and propagation. A missing public record is not an in-cluster DNS failure.
-- **Service discovery when the Service has no endpoints.** The name resolves fine and the
-  connection fails; that is the no-endpoints playbook.
-- **NetworkPolicy denial generally** — this entry covers only the port-53 case.
-- **Service mesh DNS interception** and mesh-specific resolution paths.
-- **Node-level `/etc/resolv.conf` and systemd-resolved** configuration on the host.
-- Sizing CoreDNS for a specific cluster; the numbers depend on query rate.
+- **Slow DNS, timeouts and dropped queries under load**: the CoreDNS overload playbook.
+- **Public DNS records** created by external-dns, registrar delegation and propagation.
+- **A name that resolves but whose Service has no endpoints**: the no-endpoints playbook.
+- **NetworkPolicy denial in general**: this entry covers only port 53.
+- **Service mesh DNS interception.**
+- Host-level resolver configuration beyond the loop case.

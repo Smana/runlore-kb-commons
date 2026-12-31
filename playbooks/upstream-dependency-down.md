@@ -1,105 +1,80 @@
 ---
 type: Playbook
-title: Workload failing because an upstream dependency it calls is down
-description: Several workloads crash, fail readiness, or return 5xx at the same moment while nothing about them changed; their logs all name one host and port with connection refused or a timeout, and the failure is that dependency rather than the workload that alerted. The alert fires on the caller, so the obvious fix is applied to the wrong object.
-tags: [dependency, cascade, blast-radius, upstream, connection-refused, timeout, database, cache, redis, valkey, message-broker, api, startup, root-cause, KubePodCrashLooping, KubePodNotReady, KubeDeploymentReplicasMismatch, KubeStatefulSetReplicasMismatch, TargetDown]
+title: Several workloads failing at once because an upstream dependency they call is down
+description: Several workloads crash at startup, fail readiness or return 5xx at the same moment with no change of their own, and their logs all name one host and port with connection refused or a timeout; the failure is that dependency (database, cache, broker, API), not the workload that alerted, so restarting the callers fixes nothing.
+tags: [dependency, cascade, blast-radius, upstream, connection-refused, timeout, i/o-timeout, database, cache, redis, valkey, message-broker, api, startup, root-cause, KubePodCrashLooping, KubePodNotReady, KubeDeploymentReplicasMismatch, KubeStatefulSetReplicasMismatch, TargetDown]
 timestamp: "2026-08-03"
 status: active
-last_validated: "2026-08-03"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-Several pods degrade at the same moment — crash-looping at startup, failing readiness, or
-serving 5xx — and they have nothing in common except the thing they all talk to. No deploy,
-no config change, no node event on any of them.
+Several pods degrade in the same minute (crash-looping at startup, failing readiness, serving
+5xx) and have nothing in common except what they call. No deploy, config change or node event
+on any of them. The decisive reading is one line in the callers' logs: the same `<host>:<port>`
+with one of four errors that mean four different things:
 
-The decisive reading is one line in the caller's logs: the same `<host>:<port>` repeated,
-with one of four errors that point at four different problems.
-
-- **`connection refused`** — the name resolved and the destination answered "nothing is
-  listening here". The dependency's pods are gone, not ready, or listening elsewhere.
-- **`i/o timeout` / `context deadline exceeded`** — packets are being dropped or the
-  destination is too overloaded to accept a connection. Policy, firewall, or saturation.
-- **`no such host`** — resolution failed. Not a down dependency; a DNS or deleted-Service
-  problem.
-- **an authentication or permission error** — the dependency is up and rejecting you. A
-  credential expired or was rotated on one side.
-
-Read which one you have before deciding anything. Only the first two, and part of the third,
-belong to this playbook.
+- **`connection refused`**: the name resolved and nothing listens; the dependency's pods are
+  gone, not ready, or listening elsewhere.
+- **`i/o timeout`, `context deadline exceeded`**: packets dropped, or the destination too
+  saturated to accept. Policy, firewall or saturation.
+- **`no such host`**: resolution failed; a DNS or deleted-Service problem, not a down
+  dependency.
+- **an authentication error**: the dependency is up and rejecting you; a credential expired or
+  rotated on one side.
 
 # Investigate
 
-1. **Establish the fan-out before reading any single pod in depth.** Look at what else is
-   unhealthy and whether it spans namespaces. The *shape* of the blast radius identifies the
-   cause faster than any one workload's logs — several unrelated workloads failing in the
-   same minute is never a bug in all of them.
-2. Take the host and port out of the failing logs and turn it into an object:
-   `kubectl -n <ns> get svc <name>`, then
-   `kubectl -n <ns> get endpointslice -l kubernetes.io/service-name=<name>` (or the older
-   `get endpoints <name>`, still served but deprecated). An empty endpoint list confirms the
-   dependency has no ready backends and closes the investigation on the caller's side.
-3. From here, **treat the dependency as its own incident**: are its pods running and ready,
-   did they restart, were they evicted, is its volume full, did it lose quorum or a leader.
-   Whatever its symptom is, that symptom has its own playbook.
-4. Check whether the dependency already recovered and the callers did not. Many clients hold
-   a broken connection pool, or exit at startup rather than retrying. A healthy dependency
-   with still-failing callers is a **client** problem, and the fix there is a restart of the
-   callers — which is the only situation where restarting them is right.
-5. Rule out the two impostors, which look identical from the caller:
-   - a **NetworkPolicy** that started dropping the traffic — the dependency is healthy, and
-     the same connection works from a pod in an unrestricted namespace;
-   - a **DNS failure** — the name does not resolve at all, so nothing was ever attempted.
-6. When the error is an auth failure, check credentials before declaring an outage. A rotated
-   password or an expired token produces a perfect "dependency down" pattern with a
-   completely healthy dependency, and restarting anything makes it worse.
-7. Note whether the dependency is inside the cluster at all. An external datastore or API
-   outage arrives dressed as a Kubernetes incident, and no amount of cluster evidence will
-   explain it.
+1. **Establish the fan-out first.** `incident_timeline` and `pod_status` across namespaces show
+   what else degraded, and when. Several unrelated workloads failing together is never a bug in
+   all of them.
+2. **Find the common target.** `logs_error_summary` or `query_logs` across the failing callers
+   for the repeated host, port and error; `pod_logs` with `previous=true` on a crash-looping
+   caller.
+3. **Turn the host into an object.** `resource_spec` on the Service and `list_resources` for its
+   EndpointSlices. No ready endpoints confirms the dependency has no backends.
+4. **Treat the dependency as its own incident.** `pod_status` and `kube_events` for its pods:
+   restarts, evictions, a full volume, lost quorum. Its symptom has its own playbook.
+5. **Did it already recover while callers did not?** Clients that hold a dead connection pool
+   or exit at startup stay broken. A healthy dependency with failing callers is a client
+   problem, the one case where restarting callers is right.
+6. **Rule out the impostors.** `network_drops` for the callers' namespace: denied flows to the
+   dependency mean a NetworkPolicy, with the dependency healthy. `no such host` is the DNS
+   playbook.
+7. **Is it outside the cluster?** An external datastore or API outage arrives dressed as a
+   Kubernetes incident. `cloud_resource_health` or the provider's status covers it;
+   `cloud_what_changed` on a security group or the database instance catches a severed path.
 
 # Common causes
 
-- The dependency was restarted, upgraded, or rescheduled, and its clients do not tolerate the
-  gap — they exit at startup instead of retrying.
-- The dependency is genuinely down for its own reason: OOM, eviction, a full volume, a failed
-  upgrade, lost quorum.
-- The dependency is up but saturated. It accepts no new connections, so callers time out
-  while its own liveness looks fine — the worst version of this failure to read.
-- The dependency's Service has no ready endpoints during a rollout, and callers with no retry
-  treat a few seconds as fatal.
-- A credential the callers use expired, or was rotated on one side only.
-- A NetworkPolicy or firewall change severed the path. The dependency never noticed and shows
-  nothing at all.
-- The dependency is external to the cluster and its provider is having an outage.
+- **The dependency restarted, upgraded or rescheduled**, and clients exit instead of retrying
+  across the gap.
+- **The dependency is down for its own reason**: OOM, eviction, full volume, failed upgrade,
+  lost quorum.
+- **The dependency is saturated**: it accepts no new connections while its liveness looks fine.
+- **A rollout left its Service without ready endpoints** for seconds that callers treat as
+  fatal.
+- **A credential expired or was rotated on one side only.**
+- **A NetworkPolicy, security group or firewall change** severed the path.
+- **An external provider outage.**
 
 # Resolution
 
-- **Fix the dependency. Do not restart the callers first.** Rolling the callers is the reflex
-  under pressure, it produces churn and noise, and it changes nothing while the dependency is
-  down. It has exactly one legitimate use, in the order that matters: *after* the dependency
+- **Fix the dependency; do not restart the callers first.** Rolling callers while the
+  dependency is down adds churn and changes nothing. Restart them only *after* the dependency
   is healthy, to clear clients stuck on dead connections.
-- Once identified, the dependency owns the incident. Switch to its playbook and its evidence;
-  the callers stop being interesting.
-- If callers crash because a dependency is merely slow to start, the durable fix is in the
-  caller — retry with backoff instead of exiting. A startup probe or an init container that
-  waits is a mitigation for the same thing, not a fix for it.
-- Say plainly which of the two you did. "Restarted the callers" against a dependency that had
-  already self-healed reads as a fix in the timeline and is not one, and it teaches the next
-  responder the wrong lesson.
+- **Hand the incident to the dependency's playbook** once identified.
+- **Durable fix in the caller:** retry with backoff instead of exiting at startup. A startup
+  probe or a waiting init container is a mitigation.
+- **Say which you did.** "Restarted the callers" against a dependency that had already
+  recovered reads as a fix and is not one.
 
 # Not covered
 
-- **Diagnosing the dependency once you have identified it.** Crash loop, OOM, eviction,
-  storage, quorum — each has its own playbook, and this entry ends where they begin.
-- **`Service has no endpoints`** as a starting point. That playbook enters from the Service
-  object; this one enters from the caller's logs. They meet in the middle.
-- **NetworkPolicy denial** and **DNS resolution failure**, which are ruled out here and
-  explained there.
-- **Retry, timeout, and circuit-breaker design** in the client application.
-- **Service mesh failures**, where a sidecar can refuse traffic with the dependency entirely
-  uninvolved, and the error surfaces on the caller looking exactly like this.
-- **Third-party and cross-cluster API outages**, beyond confirming the dependency is outside
-  the cluster and the evidence is too.
-- **Whether a dependency should share a failure domain with its callers at all** — a design
-  question that this failure keeps asking and that no incident is the place to answer.
+- **Diagnosing the dependency** once identified: crash loop, OOM, storage, quorum playbooks.
+- **Starting from the Service object**: the no-endpoints playbook; the two meet in the middle.
+- **NetworkPolicy denial and DNS failure**, ruled out here and explained there.
+- **Retry, timeout and circuit-breaker design** in clients.
+- **Service mesh failures**, where a sidecar refuses traffic and looks exactly like this.
+- Whether a dependency should share a failure domain with its callers.

@@ -1,75 +1,68 @@
 ---
 type: Playbook
-title: PersistentVolume filling up and about to run out of space
-description: KubePersistentVolumeFillingUp or KubePersistentVolumeInodesFillingUp fires because a bound volume is projected to exhaust its space or inodes; writes start failing and the workload degrades before the volume is actually full.
-tags: [storage, pvc, persistentvolume, disk, capacity, inodes, expansion, KubePersistentVolumeFillingUp, KubePersistentVolumeInodesFillingUp, KubePersistentVolumeErrors, allowVolumeExpansion, kubelet_volume_stats]
+title: PersistentVolume filling up, KubePersistentVolumeFillingUp predicting no space left on device
+description: KubePersistentVolumeFillingUp or KubePersistentVolumeInodesFillingUp fires because a bound PVC is low on space or inodes, or projected to run out within days; writes then fail with no space left on device and the workload degrades or crash-loops.
+tags: [storage, pvc, persistentvolume, disk, capacity, inodes, expansion, resize, no-space-left-on-device, FileSystemResizePending, allowVolumeExpansion, retention, KubePersistentVolumeFillingUp, KubePersistentVolumeInodesFillingUp, kubelet_volume_stats_available_bytes]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-`KubePersistentVolumeFillingUp` fires (upstream kubernetes-mixin, based on
-`kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes`). The rule has
-two forms — a critical one at very low free space and a warning one that **predicts**
-exhaustion within a few days from the recent trend, so it can fire while the volume still
-looks fine.
-
-`KubePersistentVolumeInodesFillingUp` is the same shape for inodes: a volume with plenty of
-free bytes and no free inodes fails writes exactly as hard, and `df -h` will not show it.
-Downstream, the workload logs `no space left on device` and may crash-loop.
+`KubePersistentVolumeFillingUp` (kubernetes-mixin, over
+`kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes`) fires in two
+forms: critical at very low free space, and a warning that **predicts** exhaustion within days
+from the trend, so it can fire while the volume still looks fine.
+`KubePersistentVolumeInodesFillingUp` is the same for inodes: plenty of free bytes and no free
+inodes fails writes just as hard, and `df -h` will not show it. The workload then logs
+`no space left on device` and may crash-loop.
 
 # Investigate
 
-1. Identify the claim and its consumer:
-   `kubectl -n <ns> get pvc` then `kubectl -n <ns> describe pvc <pvc>` (the `Used By` field).
-2. Read both metrics, not just bytes:
-   - `kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes`
-   - `kubelet_volume_stats_inodes_free / kubelet_volume_stats_inodes`
-   A near-zero inode ratio with healthy byte ratio means millions of small files.
-3. Find what is consuming it from inside the pod:
-   `kubectl -n <ns> exec <pod> -- df -h <mountpath>` and
-   `kubectl -n <ns> exec <pod> -- du -xh --max-depth=1 <mountpath> | sort -h`.
-   Add `df -i` for inodes.
-4. Look at the growth curve. Steady linear growth is normal data accumulation and needs
-   capacity planning; a sudden knee means a specific event — log verbosity raised, retention
-   disabled, a job dumping output, a rotation that stopped.
-5. Check whether expansion is even possible:
-   `kubectl get storageclass <class> -o jsonpath='{.allowVolumeExpansion}'`.
+1. **Identify the claim and its consumer.** The alert carries `namespace` and
+   `persistentvolumeclaim`; `resource_spec` on the PVC shows capacity, storage class and
+   conditions, and `pod_status` the pod using it.
+2. **Read bytes and inodes.** `query_metrics` on both ratios:
+   `kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes` and
+   `kubelet_volume_stats_inodes_free / kubelet_volume_stats_inodes`. Low inodes with healthy
+   bytes means millions of small files.
+3. **Read the growth curve.** `query_metrics_range` over days. Steady linear growth is data
+   accumulating and needs capacity; a sudden knee is an event (log verbosity raised, retention
+   disabled, a dump job, rotation stopped). `what_changed` on the workload around the knee.
+4. **Confirm writes are failing.** `pod_logs` or `logs_error_summary` for
+   `no space left on device`.
+5. **Check expansion is possible.** `resource_spec` on the StorageClass:
+   `allowVolumeExpansion`.
+6. **By hand, find the consumer inside the pod:** `df -h <mount>`, `df -i <mount>` and
+   `du -xh --max-depth=1 <mount> | sort -h`. `du` far below `df` means deleted files still held
+   open.
 
 # Common causes
 
-- Log or trace files written to the volume with no rotation, or rotation that broke.
-- Retention/compaction disabled or misconfigured in a database, metrics store, or broker.
-- A backup or export job writing to the data volume and never cleaning up.
-- Deleted-but-open files: the process still holds the descriptor, so space is not returned
-  until it is restarted. `du` and `df` disagree, which is the tell.
-- Volume sized for launch-day data and never revisited while the workload grew.
-- Inode exhaustion from a cache or queue directory holding millions of tiny files.
+- **Logs or traces written to the volume** with no rotation, or rotation that broke.
+- **Retention or compaction disabled** in a database, metrics store or broker.
+- **A backup or export job** writing to the data volume and never cleaning up.
+- **Deleted-but-open files**: space returns only when the process restarts.
+- **A volume sized for launch-day data** that the workload outgrew.
+- **Millions of tiny files** in a cache or queue directory (inodes).
 
 # Resolution
 
-- **Reclaim space first** — usually enough to stop the bleeding, and permanent, so confirm
-  each item is disposable: rotate or delete old logs, trigger compaction, clear the cache
-  directory, remove stale backups.
-- Restart the holder if deleted-but-open files are the cause; nothing else returns that
-  space.
-- **Expand the volume** when the growth is legitimate: edit
-  `spec.resources.requests.storage` upward in Git and reconcile. This requires
-  `allowVolumeExpansion: true` on the StorageClass. Expansion is **one-way** — a PVC cannot
-  be shrunk afterwards.
-- Some drivers need a pod restart to complete the file-system resize; check the PVC's
-  `FileSystemResizePending` condition before declaring it done.
-- Fix the retention policy in the same change, otherwise the alert returns at the new size.
+- **Reclaim space first**, confirming each item is disposable because removal is permanent:
+  rotate old logs, trigger compaction, clear the cache directory, remove stale backups.
+- **Restart the holder** when deleted-but-open files are the cause.
+- **Expand the volume** when growth is legitimate: raise `spec.resources.requests.storage` in
+  Git (needs `allowVolumeExpansion: true`). Expansion is **one-way**, and some cloud volumes
+  accept only one modification every few hours, so expand once and generously.
+- **Check the resize finished.** A `FileSystemResizePending` condition on the PVC means the
+  file system grows only when a pod next mounts it; restart the pod if the driver needs it.
+- **Fix retention in the same change**, or the alert returns at the new size.
 
 # Not covered
 
-- **Node ephemeral disk pressure and eviction.** That is the node's own filesystem, not a
-  PV, and pods get evicted rather than failing writes. Separate playbook.
-- **PVCs that never bound** — a Pending PVC has no usage to report.
-- **Shrinking a volume**, which Kubernetes does not support; the path is create-new,
-  migrate, delete-old.
-- **Snapshot, backup, and restore** procedures.
-- **Choosing retention policy values** for any specific database or log pipeline.
-- Storage-class and cloud-provider expansion limits and cooldowns.
+- **Node ephemeral disk pressure**: the node's filesystem, not a PV; the disk pressure playbook.
+- **PVCs that never bound**: the PVC pending playbook.
+- **Shrinking a volume**, which Kubernetes does not support (create new, migrate, delete old).
+- **Snapshots, backup and restore.**
+- Retention values for any specific database or log pipeline.

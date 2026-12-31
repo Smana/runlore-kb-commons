@@ -1,30 +1,22 @@
 ---
 type: Playbook
 title: Container stuck CreateContainerConfigError because a referenced Secret or ConfigMap key is missing
-description: KubeContainerWaiting fires with reason CreateContainerConfigError - the pod is scheduled and the image is pulled, but the kubelet cannot assemble the container config because an env var or volume references a key that is not there. When the Secret is produced by a controller, the real failure is on that sibling resource, not on the pod that alerted.
-tags: [pod, container, secret, configmap, CreateContainerConfigError, CreateContainerError, secretKeyRef, configMapKeyRef, envFrom, credentials, rotation, iam, quota, external-secrets, crossplane, KubeContainerWaiting, KubePodNotReady, KubeDeploymentReplicasMismatch, KubeDeploymentRolloutStuck]
+description: KubeContainerWaiting fires with reason CreateContainerConfigError (secret not found, couldn't find key in Secret, configmap not found); the pod is scheduled and the image pulled, but the kubelet cannot build the container config. When a controller produces the Secret, the real failure is on that producer, not the pod that alerted.
+tags: [pod, container, secret, configmap, CreateContainerConfigError, CreateContainerError, secretKeyRef, configMapKeyRef, envFrom, credentials, rotation, external-secrets, crossplane, cert-manager, KubeContainerWaiting, KubePodNotReady, KubeDeploymentReplicasMismatch, KubeDeploymentRolloutStuck]
 timestamp: "2026-08-03"
 status: active
-last_validated: "2026-08-03"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-`kubectl -n <ns> get pods` shows `0/1  CreateContainerConfigError` (occasionally
-`CreateContainerError`). `KubeContainerWaiting` fires with that reason and
-`KubePodNotReady` follows.
+The pod shows `0/1 CreateContainerConfigError` (occasionally `CreateContainerError`), then
+`KubePodNotReady`; `KubeContainerWaiting` follows after an hour. Three readings pin it down:
+the pod **has a node** (not scheduling), the image is **already pulled** (not
+`ImagePullBackOff`), and on a first start there are **no logs at all**. A non-zero restart
+count means the reference used to resolve, so ask what removed it.
 
-Three readings pin it down immediately, and together they exclude most other failures:
-
-- the pod **has a node** — this is not a scheduling problem;
-- the image is **already pulled** — this is not `ImagePullBackOff`;
-- on a first start, the restart count is **0** and there are no logs at all, not even with
-  `--previous`. The container was never created, so every piece of evidence is in events.
-  A container that ran *before* the key went missing breaks this third reading: it restarts,
-  fails to be recreated, and `--previous` still holds the logs of the instance that worked.
-  A non-zero restart count here means the reference used to resolve — so ask what removed it.
-
-`kubectl -n <ns> describe pod <pod>` carries the answer verbatim, in one of three shapes:
+The pod events carry the answer verbatim, in one of three shapes:
 
 ```
 Error: secret "<name>" not found
@@ -32,86 +24,66 @@ Error: couldn't find key <key> in Secret <ns>/<name>
 Error: configmap "<name>" not found
 ```
 
-The middle one is the interesting case and the one people misread. The object exists; one
-key inside it does not. When a controller generates that Secret, this is often a **partial
-write** — the producer got halfway and stopped — rather than a typo in the pod spec.
-
-`CreateContainerConfigError` means the kubelet failed to build the config (missing
-key/object). `CreateContainerError` means the runtime refused the create call for another
-reason — a bad mount, a name collision. Different halves of the same step.
+The middle one is the one people misread: the object exists and one key in it does not. When
+a controller generates that Secret, it is often a partial write by a producer that stopped
+halfway, not a typo in the pod spec. `CreateContainerError` is the runtime refusing the create
+for another reason (a bad mount, a name collision).
 
 # Investigate
 
-1. Read the event text before theorising. It names the object and, for the partial-write
-   case, the exact key. That key name is what tells you which producer failed.
-2. List what is actually in the object: `kubectl -n <ns> describe secret <name>` prints key
-   names and byte counts without printing values. Compare against what the pod spec
-   references (`kubectl -n <ns> get pod <pod> -o jsonpath='{.spec.containers[*].env}'` and
-   `{.spec.containers[*].envFrom}`).
-3. **Find out who owns that Secret before you touch it.**
-   `kubectl -n <ns> get secret <name> -o jsonpath='{.metadata.ownerReferences}'` plus its
-   labels and annotations. An owner reference or a controller annotation means the Secret is
-   *generated* — by an external-secrets operator, a Crossplane connection secret, a
-   cert-manager Certificate, or an application operator. Editing a generated Secret by hand
-   is undone at the next reconcile and hides the real failure.
-4. Go to the producer and read its conditions and events. This is where the actual error
-   lives, and it is usually nothing to do with Kubernetes: the external store denied the
-   read, the provider's credentials expired, or the cloud API refused to create the object.
-5. When the producer talks to a cloud identity API, expect a **quota**, not a permission.
-   Credential APIs cap objects per principal — a common one allows only two access keys per
-   user — so a rotation that mints key N+1 without deleting key N fails while every policy
-   involved is still correct. The tell is that nothing changed and it worked yesterday.
-6. Establish the blast radius: everything mounting that Secret is affected, including
-   workloads in other namespaces if the producer replicates it. Check before declaring this
-   a single-pod problem.
+1. **Read the event text.** `pod_status` shows the waiting reason and message;
+   `kube_events` (object = the pod) the full error. It names the object and, for the partial
+   write, the key, which tells you which producer failed.
+2. **Compare what is referenced with what exists.** `resource_spec` on the pod or its
+   workload shows `env[].valueFrom` and `envFrom`. RunLore cannot read Secrets; by hand,
+   `kubectl -n <ns> describe secret <name>` lists key names and sizes without values.
+3. **Find the Secret's owner before touching it.** By hand,
+   `kubectl -n <ns> get secret <name> -o jsonpath='{.metadata.ownerReferences}'` plus its labels
+   and annotations. An owner means the Secret is generated: an `ExternalSecret`, a Crossplane
+   connection secret, a cert-manager `Certificate`, an application operator. A hand edit is
+   undone at the next reconcile and hides the real failure.
+4. **Read the producer's conditions.** `resource_spec` and `kube_events` on the
+   `ExternalSecret`, managed resource or `Certificate`. The real error is there and usually
+   outside Kubernetes: the store denied the read, the provider's credentials expired, a cloud
+   API refused the call (`cloud_what_changed failed_only=true` on the named resource).
+5. **Did a deploy introduce the reference?** `what_changed` on the workload; a chart bump that
+   renamed a key shows here.
+6. **Size the blast radius.** Every workload mounting that Secret is affected, in other
+   namespaces too if the producer replicates it.
 
 # Common causes
 
-- A generated Secret was written incompletely because the producing controller half-failed.
-  The object exists, so nothing reports it as missing, and only the consuming pod notices.
-- A credential rotation hit a per-principal object quota on the cloud side, so the new
-  credential was never issued while the stale one still occupies the slot.
-- The producer lost its own authentication — an expired token, a rotated provider
-  credential, a broken workload-identity binding. Everything it produces breaks at once.
-- A chart upgrade renamed the key, so `secretKeyRef.key` points at a name that no longer
-  exists. This one *is* a typo pattern and shows up right after a version bump.
-- The Secret or ConfigMap is in a different namespace. References never cross namespaces.
-- `envFrom` naming an object that does not exist, without `optional: true`.
-- Ordering — the workload was applied before its producer had run. This self-heals within a
-  reconcile; if it has not, the producer is stuck and step 4 is the whole investigation.
+- **A generated Secret written incompletely** by a half-failed producer. The object exists,
+  so only the consuming pod notices.
+- **The producer lost its own authentication** (expired token, rotated provider credential,
+  broken workload identity): everything it produces breaks at once.
+- **A credential rotation hit a cloud quota** (keys per principal), so the new credential was
+  never issued; the Crossplane playbook covers proving which key is stale.
+- **A chart upgrade renamed the key** that `secretKeyRef.key` names.
+- **The object is in another namespace.** References never cross namespaces.
+- **`envFrom` names a missing object** without `optional: true`.
+- **Ordering**: the workload landed before its producer ran. This self-heals within a
+  reconcile; if it has not, the producer is stuck.
 
 # Resolution
 
-- If a deploy introduced the reference, revert it — that is the reversible move and it is
-  usually right.
-- **Fix the producer, not the Secret.** Free the quota by deleting the stale credential the
-  rotation left behind, restore the producer's auth, or correct its configuration; then let
-  it reconcile and confirm the key appears.
-- **Before deleting any credential, prove it is the stale one** — from its last-used record
-  on the provider, never from its age or its name. The two look alike from Kubernetes, the
-  live one is often the older one, and deleting it takes down every workload still holding
-  it. This is a cloud object, not a Kubernetes one: no reconcile brings it back.
-- Hand-writing the missing key does restore service and is a legitimate stopgap during an
-  outage — but say plainly that it is a mitigation. It will be overwritten at the next
-  reconcile, and it removes the only visible evidence that the producer is broken. Fix the
-  producer in the same incident, not the next one.
-- A genuine key rename belongs in Git, on the consuming workload.
-- After the key exists, the kubelet retries with backoff. Deleting the pod is safe here — it
-  never ran — and is faster than waiting.
+- **If a deploy introduced the reference, revert it.**
+- **Fix the producer, not the Secret**: restore its auth, correct its configuration, free the
+  quota; then let it reconcile and confirm the key appears.
+- **Hand-writing the missing key** restores service and is a legitimate stopgap, but call it a
+  mitigation: the next reconcile overwrites it and it removes the visible evidence that the
+  producer is broken.
+- **A genuine key rename** belongs in Git, on the consuming workload.
+- **Once the key exists**, the kubelet retries with backoff; deleting the pod is safe (it
+  never ran) and faster.
 
 # Not covered
 
-- **`ImagePullBackOff` / `ErrImagePull`.** The image never arrived, so container config is
-  never attempted. Different event, different playbook.
-- **`CrashLoopBackOff` from a missing config value at runtime**, where the container started,
-  read the value, disliked it and exited. There are logs in that case, and `--previous` has
-  content.
-- **Diagnosing the producer in depth.** For provider-issued connection secrets see the
-  Crossplane managed-resource playbook; for TLS material see the cert-manager playbooks.
-- **Secret-store integrations** (CSI secret drivers, external-secrets configuration) beyond
-  identifying that the producer, not the pod, is at fault.
-- **Cloud IAM policy design, credential rotation strategy, and quota-increase processes.**
-- **Admission-time rejections** by a policy engine, which stop the pod being created at all
-  rather than stopping its container from starting.
-- **`FailedMount` on a volume that references a missing key**, which reports a mount failure
-  and holds the pod in `ContainerCreating` instead.
+- **`ImagePullBackOff` / `ErrImagePull`**: the image never arrived.
+- **`CrashLoopBackOff` from a bad config value at runtime**: the container started and logs
+  exist.
+- **Producers in depth**: the ExternalSecret, Crossplane and cert-manager playbooks.
+- **`FailedMount` on a Secret volume** whose key is missing, which holds the pod in
+  `ContainerCreating`.
+- **Admission-time rejections**, which stop the pod being created at all.
+- Cloud IAM design, rotation strategy and quota increases.

@@ -1,81 +1,74 @@
 ---
 type: Playbook
-title: PersistentVolumeClaim stuck Pending and never bound
-description: A PVC stays Pending so its pod cannot be scheduled and KubePodNotReady fires, because no StorageClass provisioner satisfies it, the class is missing, or capacity or topology constraints cannot be met.
-tags: [storage, pvc, persistentvolumeclaim, pending, unbound, storageclass, provisioner, csi, WaitForFirstConsumer, KubePersistentVolumeErrors, KubePodNotReady, KubeStatefulSetReplicasMismatch, FailedScheduling]
+title: PersistentVolumeClaim stuck Pending and never bound, pod has unbound immediate PersistentVolumeClaims
+description: A PVC stays Pending (ExternalProvisioning, ProvisioningFailed, storageclass not found) so its pod stays Pending with FailedScheduling "pod has unbound immediate PersistentVolumeClaims" and KubePodNotReady fires, because the StorageClass is missing, the CSI provisioner is down or denied, the access mode is unsupported, or quota or topology cannot be met.
+tags: [storage, pvc, persistentvolumeclaim, pending, unbound, storageclass, default-storageclass, provisioner, csi, ExternalProvisioning, ProvisioningFailed, WaitForFirstConsumer, accessModes, ReadWriteMany, resourcequota, KubePodNotReady, KubeStatefulSetReplicasMismatch, FailedScheduling]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-`kubectl -n <ns> get pvc` shows `STATUS Pending` with no volume bound. The dependent pod
-sits in `Pending` with a `FailedScheduling` event mentioning
-`pod has unbound immediate PersistentVolumeClaims`, and `KubePodNotReady` /
-`KubeStatefulSetReplicasMismatch` fire. `KubePersistentVolumeErrors` does not: it reads the
-phase of PersistentVolumes, and a claim that never bound has none.
+The PVC shows `STATUS Pending` with no volume. Its pod is `Pending` with `FailedScheduling`
+`pod has unbound immediate PersistentVolumeClaims`, and `KubePodNotReady` or
+`KubeStatefulSetReplicasMismatch` fire. `KubePersistentVolumeErrors` does not: it reads
+PersistentVolume phases, and a claim that never bound has none.
 
-**One benign case to rule out first**: with `volumeBindingMode: WaitForFirstConsumer`, a PVC
-is *supposed* to stay Pending until a pod that uses it is scheduled. Pending PVC + no pod
-referencing it = normal, not an incident.
+**Rule out the benign case first.** With `volumeBindingMode: WaitForFirstConsumer` a PVC
+stays Pending, with event `WaitForFirstConsumer` (`waiting for first consumer to be created
+before binding`), until a pod using it is scheduled. A Pending PVC with no pod using it is
+normal.
 
 # Investigate
 
-1. `kubectl -n <ns> describe pvc <pvc>` — provisioning events state the reason directly
-   (`storageclass.storage.k8s.io "x" not found`, quota exceeded, zone mismatch, provisioner
-   error).
-2. `kubectl get storageclass` — does the class the PVC names exist? Is there a default class
-   (`storageclass.kubernetes.io/is-default-class: "true"`) for a PVC that names none? A
-   class-less PVC waits until a default class exists, and is then assigned it
-   retroactively.
-3. `kubectl -n <ns> get pvc <pvc> -o yaml` — read `spec.storageClassName`,
-   `spec.accessModes`, `spec.resources.requests.storage`, and any `selector`. An
-   `accessModes: [ReadWriteMany]` request against a block-storage provisioner that only
-   offers `ReadWriteOnce` never binds.
-4. Check the CSI controller is alive: its pods in the storage namespace, and their logs. A
-   dead or crash-looping provisioner leaves every new PVC Pending with no error on the PVC.
-5. For static provisioning, list available PVs (`kubectl get pv`) and compare class, size,
-   access modes, and `claimRef`. A PV bound to a deleted claim (`Released`) is not reusable
-   until reclaimed.
-6. Topology: if the class is zonal and the pod has node affinity elsewhere, no node can
-   satisfy both. The scheduler event names the conflict.
+1. **Read the PVC's events.** `kube_events` (object = the PVC):
+   - `ProvisioningFailed` carries the provisioner's error (class not found, quota, zone,
+     permission).
+   - `ExternalProvisioning` repeating (`Waiting for a volume to be created either by the
+     external provisioner ...`) with nothing after it means the provisioner never answered.
+2. **Read the claim and its class.** `resource_spec` on the PVC: `storageClassName`,
+   `accessModes`, size, `selector`. Then on the StorageClass: does it exist, which
+   `provisioner`, which `volumeBindingMode`? A PVC naming no class waits for a default class
+   (`storageclass.kubernetes.io/is-default-class: "true"`) and is assigned one retroactively
+   once it exists.
+3. **Is the CSI controller alive?** `pod_status` for the driver's controller pods; `pod_logs` if
+   its namespace is in `investigation.pod_log_namespaces`. A dead provisioner leaves every new
+   PVC Pending with only `ExternalProvisioning` events.
+4. **Did the cloud refuse?** `cloud_what_changed` with `failed_only=true` shows rejected
+   volume-create calls (permission, quota, invalid zone or type).
+5. **For static provisioning**, `list_resources` for PersistentVolumes and compare class, size,
+   access modes and `claimRef`. A `Released` PV is not reusable until reclaimed.
+6. **Check namespace quota.** `resource_spec` on the ResourceQuota: `requests.storage` or
+   `persistentvolumeclaims` caps.
 
 # Common causes
 
-- The named StorageClass does not exist, or the cluster has no default class and the PVC
-  names none.
-- The CSI driver / provisioner is not installed, not running, or lacks the cloud IAM
-  permission to create volumes.
-- Requested `accessModes` unsupported by the provisioner (`ReadWriteMany` on a block driver
-  is the classic).
-- Cloud quota or per-zone capacity exhausted for that volume type.
-- Topology mismatch: zonal volume versus the zone the pod can actually be scheduled in.
-- Static PV expected but none matches the class/size/access modes, or the candidate PV is
-  `Released` and not yet recycled.
-- A `ResourceQuota` on the namespace caps `requests.storage` or `persistentvolumeclaims`.
+- **The named StorageClass does not exist**, or no default class exists for a class-less PVC.
+- **The CSI driver is not installed, not running, or lacks cloud permission** to create volumes.
+- **An access mode the provisioner does not offer**: `ReadWriteMany` on a block driver is the
+  classic.
+- **Cloud quota or zone capacity** exhausted for that volume type.
+- **Topology mismatch** between a zonal class and where the pod can run.
+- **No matching static PV**, or the candidate is `Released`.
+- **A ResourceQuota** cap on storage or claim count.
 
 # Resolution
 
-- Install or name an existing StorageClass, or set a cluster default — in Git, so it is not
-  a one-off `kubectl` fix that vanishes at the next reconcile.
-- Restore the CSI provisioner (or its cloud credentials) if it is the blocker; every PVC in
-  the cluster is affected, so this is a platform incident.
-- Correct `accessModes` or pick a class that supports them.
-- Raise the quota, or provision in a zone/type with capacity.
-- A PVC's `storageClassName`, size (downward), and access modes are **immutable once
-  created**. Fixing them means deleting and recreating the PVC — which for a StatefulSet
-  means deleting the claim the controller generated. Confirm the data is disposable or
-  backed up before you do that.
+- **Name an existing StorageClass or set a default**, in Git, so the fix survives reconcile.
+- **Restore the CSI provisioner** or its cloud credentials; every new PVC is affected, so this
+  is a platform incident.
+- **Use a class that supports the access mode**, or change the mode.
+- **Raise the quota**, or provision in a zone or type with capacity.
+- **Class, access modes and a smaller size are immutable** on a PVC. Changing them means
+  recreating the claim, which for a StatefulSet means deleting the claim it generated; a
+  never-bound claim holds no data, but confirm it never bound first.
 
 # Not covered
 
-- **Bound PVCs that fill up.** A volume running out of space is
-  `KubePersistentVolumeFillingUp` and a different problem entirely.
-- **Volume node-affinity conflicts on an already-bound PVC**, where the volume exists but no
-  node can attach it — its own playbook.
-- **Mount and attach failures** (`FailedMount`, `FailedAttachVolume`) after successful
-  binding, including multi-attach errors.
-- **Volume expansion** of an existing PVC, and whether the class allows it.
-- **Backup, snapshot, and restore** procedures.
-- Cloud-provider-specific volume type selection and IOPS sizing.
+- **Bound PVCs filling up**: the PV filling playbook.
+- **Volume node affinity conflicts** on a bound PVC: its own playbook.
+- **Mount and attach failures** after binding (`FailedMount`, `FailedAttachVolume`,
+  `Multi-Attach error`).
+- **Volume expansion** of an existing PVC.
+- Backup, snapshots, and cloud volume type selection.
