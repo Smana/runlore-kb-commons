@@ -2,7 +2,7 @@
 type: Playbook
 title: ExternalSecret Ready=False with SecretSyncedError, or SecretStore not Valid, so the Secret stops syncing
 description: An External Secrets Operator ExternalSecret reports Ready=False with reason SecretSyncedError (could not get secret data from provider), or its SecretStore or ClusterSecretStore is not Ready (InvalidProviderConfig, ValidationFailed), so the Kubernetes Secret is missing, stale or partial and consuming pods fail with CreateContainerConfigError or old credentials.
-tags: [external-secrets, externalsecret, secretstore, clustersecretstore, eso, secrets, sync, SecretSyncedError, SecretSynced, SecretDeleted, InvalidProviderConfig, InvalidStoreConfiguration, ValidationFailed, refreshInterval, force-sync, creationPolicy, deletionPolicy, vault, secrets-manager, parameter-store, CreateContainerConfigError, externalsecret_sync_calls_error]
+tags: [external-secrets, externalsecret, secretstore, clustersecretstore, eso, secrets, sync, SecretSyncedError, SecretSynced, SecretDeleted, InvalidProviderConfig, InvalidStoreConfiguration, ValidationFailed, refreshInterval, force-sync, creationPolicy, deletionPolicy, vault, secrets-manager, parameter-store, externalsecret_sync_calls_error]
 timestamp: "2026-12-31"
 status: active
 last_validated: "2026-12-31"
