@@ -28,7 +28,12 @@ reacts, the kernel OOM killer acts instead and the node records `SystemOOM`.
    `kube_events` (object = the node): `EvictionThresholdMet`, `SystemOOM`, and the evictions.
 2. **Rank real consumption on that node.** `query_metrics` on
    `sum by (namespace, pod) (container_memory_working_set_bytes{node="<node>",container!=""})`.
-   The top consumer is the subject of the investigation, not the victim.
+   The top consumer is the subject of the investigation, not the victim. Keep
+   `container!=""`: cadvisor also exports a pod-level series with `container=""`, which a sum
+   counts twice, and two kube-state-metrics replicas double `kube_*` series the same way. No
+   pod, and no sum of pods, can exceed `node_memory_MemTotal_bytes`; if one does, the query is
+   wrong. Whether the node itself ran out is `node_memory_MemAvailable_bytes`, and a fast
+   allocation can exhaust it between two scrapes.
 3. **Compare consumption with requests.** `query_metrics` on
    `kube_pod_container_resource_requests{resource="memory",node="<node>"}`, or by hand
    `kubectl describe node <node>` (allocated resources). Requests summing well below capacity
