@@ -50,8 +50,9 @@ workloads are often healthy: only change is blocked, which is why this gets noti
 # Resolution
 
 - **Prefer a rollback to the last deployed revision:**
-  `helm -n <storage-ns> rollback <release> <last-deployed-revision>`. Rollback does not honour
-  the pending lock, marks the stuck revision `failed`, and leaves the release deployable.
+  `helm -n <storage-ns> rollback <release> <last-deployed-revision>`. Rollback does not check
+  the pending lock; it writes a new `deployed` revision on top, so the latest revision is no
+  longer pending and later operations proceed. The stuck revision stays in history.
 - **Under Flux, let helm-controller unlock it** on its next reconcile
   (`flux -n <ns> reconcile helmrelease <name>`), then use `--reset` if retries are exhausted
   (the retries-exceeded playbook).
