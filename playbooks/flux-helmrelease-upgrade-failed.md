@@ -23,10 +23,13 @@ minutes earlier. Downstream it surfaces as probe failures, gateway 5xx, or
    (`UpgradeFailed`, `InstallFailed`, `TestFailed`, `ArtifactFailed`)?
 2. `kubectl -n <ns> describe helmrelease <name>` — events carry the Helm error string
    verbatim. **That string is the diagnosis**; the condition reason is only the category.
-3. `helm -n <ns> history <release>` — did a new revision land and get rolled back, or did
-   none land at all? A missing new revision means the failure was pre-apply (rendering,
+3. `helm -n <storage-ns> history <release>` — the release name defaults to
+   `[<targetNamespace>-]<name>` and the storage namespace to the HelmRelease's own
+   (`.spec.releaseName`, `.spec.storageNamespace` override both). Did a new revision land and
+   get rolled back, or did none land at all? A missing new revision means the failure was pre-apply (rendering,
    values, CRD), not post-apply.
-4. Compare `.status.lastAttemptedRevision` with the last entry in `.status.history` to name
+4. Compare `.status.lastAttemptedRevision` with the first entry in `.status.history` (the
+   list is newest first) to name
    the from→to chart version, then read the Git commit that moved it.
 5. `kubectl -n <ns> get events --sort-by=.lastTimestamp` — find the concrete object that
    failed: a hook Job that never completed, pods that crash, an admission rejection.
@@ -37,8 +40,9 @@ minutes earlier. Downstream it surfaces as probe failures, gateway 5xx, or
   parent, or newly required. The Helm error names the path.
 - A `valuesFrom` ConfigMap or Secret is missing, or one of its keys was renamed;
   helm-controller fails before rendering anything.
-- A CRD the new chart version depends on is not installed. Helm does not upgrade CRDs
-  shipped in a chart's `crds/` directory, so a chart bump that adds one needs a manual step.
+- A CRD the new chart version changed was never updated. helm-controller's default CRD
+  policy (`.spec.install.crds` / `.spec.upgrade.crds`: `Create`) creates missing CRDs and
+  never updates existing ones; `CreateReplace` is the opt-in that does.
 - A chart hook Job (schema migration, pre-upgrade check) never completes, so Helm blocks
   until `.spec.timeout` and reports the release failed.
 - An immutable field changed (Deployment `.spec.selector`, Job `.spec.template`, a PVC's

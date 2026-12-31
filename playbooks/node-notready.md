@@ -28,7 +28,10 @@ are repeatedly evicted and rescheduled onto an unstable node.
    `Ready=Unknown` with `NodeStatusUnknown` means the kubelet stopped reporting at all;
    `Ready=False` with a message means the kubelet is alive and refusing to be ready
    (container runtime down, network plugin not initialised, disk pressure).
-2. Note `LastHeartbeatTime` — how long ago did it stop? That fixes the incident's start time.
+2. Read the node's Lease, not `LastHeartbeatTime`: the kubelet renews
+   `kubectl -n kube-node-lease get lease <node> -o jsonpath='{.spec.renewTime}'` every 10s,
+   while it posts node status only every 5 minutes when nothing changes. The last renewal is
+   the incident's start time.
 3. `kubectl get nodes` for the whole cluster. **One node is a node incident; several at once
    is an infrastructure or control-plane incident**, and the diagnosis is entirely different.
 4. Check for a pattern: same node pool, same zone, same instance type, same AMI/image
@@ -65,6 +68,10 @@ are repeatedly evicted and rescheduled onto an unstable node.
 - Restore the container runtime or CNI if the node is reachable and the condition names one.
 - If several nodes are affected, stop treating nodes: look at the control plane, the CNI
   DaemonSet, the node image version, or the cloud provider's status.
+- **StatefulSet pods do not move on their own.** On a node that is shut down or unreachable
+  they stay `Terminating`, and their volumes stay attached. Once you have confirmed the node is
+  powered off, the `node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` taint
+  force-deletes them and detaches the volumes; remove it after recovery.
 - Reduce the blast radius for next time — `topologySpreadConstraints` and PodDisruptionBudgets
   determine how much a single node's loss actually costs.
 

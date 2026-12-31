@@ -14,8 +14,9 @@ last_validated: "2026-08-02"
 reconcile interval, and the status no longer changes. Tell-tale strings in
 `.status.conditions[]`:
 
-- `reason: RetriesExhausted` — `upgrade retries exhausted` or `install retries exhausted`
-- `Stalled` condition present and `True`
+- `Stalled=True` with `reason: RetriesExceeded` and a message such as
+  `Failed to upgrade after 1 attempt(s)` (the v2beta1 API said `upgrade retries exhausted` /
+  `install retries exhausted`)
 - `.status.installFailures` / `.status.upgradeFailures` at or above
   `.spec.install.remediation.retries` / `.spec.upgrade.remediation.retries`
 
@@ -25,7 +26,7 @@ the status timestamp does not move. helm-controller has given up on purpose.
 # Investigate
 
 1. `kubectl -n <ns> get helmrelease <name> -o yaml` — confirm the terminal marker above.
-   `Stalled=True` or `RetriesExhausted` is the whole distinction; without it you are looking
+   `Stalled=True` with `RetriesExceeded` is the whole distinction; without it you are looking
    at a plain upgrade failure that is still retrying.
 2. Read `.status.conditions[].message` for the **original** Helm error. The terminal state
    hides it behind a generic exhaustion message, but the first failure is what you must fix.
@@ -43,8 +44,9 @@ the status timestamp does not move. helm-controller has given up on purpose.
 - The underlying failure was never fixed; retries simply ran out at the configured count.
 - A Helm release left in a `pending-*` state by a controller restart or a killed operation.
   Helm refuses the next upgrade because it believes one is in flight.
-- `.spec.upgrade.remediation.retries` set low (or left at the default of 0 for install)
-  against a slow chart hook, so a transient timeout becomes terminal.
+- `.spec.install.remediation.retries` and `.spec.upgrade.remediation.retries` both default to
+  `0`, so with default settings the first failure is already terminal — a transient hook
+  timeout ends the release there.
 - `remediation.strategy: uninstall` combined with a failing install, which deletes and
   recreates the release each attempt and can destroy PVC-less state.
 
@@ -55,15 +57,16 @@ the status timestamp does not move. helm-controller has given up on purpose.
 2. Clear a wedged Helm release if `helm history` showed a `pending-*` status — roll the
    release back to the last deployed revision, or delete the pending release secret in the
    release namespace so Helm stops seeing an in-flight operation.
-3. Force one fresh attempt from Flux:
-   `flux -n <ns> suspend helmrelease <name> && flux -n <ns> resume helmrelease <name>`.
-   The suspend/resume cycle resets the failure counters — plain `flux reconcile` does not.
+3. Reset the failure counters: `flux -n <ns> reconcile helmrelease <name> --reset` (it sets
+   the `reconcile.fluxcd.io/resetAt` annotation). `--force` instead runs one install or
+   upgrade regardless. Plain `flux reconcile` does neither. The counters also reset on their
+   own when the spec, the values or the chart version change.
 4. Watch `.status.conditions[]` through the next attempt. If it re-enters the terminal state
    with the same message, the cause is still live; go back to step 1.
 
 # Not covered
 
-- **The first, still-retrying failure.** If `Stalled`/`RetriesExhausted` is absent, this is
+- **The first, still-retrying failure.** If `Stalled` is absent, this is
   the wrong entry — use the HelmRelease upgrade-failure playbook.
 - **Diagnosing the underlying Helm error.** This entry gets the controller retrying again;
   it does not tell you why the chart failed.

@@ -15,8 +15,9 @@ combination: **`Sync: Synced` + `Health: Degraded`** — Argo applied exactly wh
 for, and the result is unhealthy. That is a workload problem wearing a GitOps costume.
 
 Argo CD ships no canonical upstream Prometheus rule bundle, so the alert name varies by
-platform. The widely used community names all derive from `argocd_app_info{health_status=...}`:
-`ArgoCDAppUnhealthy`, `ArgoAppUnhealthy`, `ArgoCdAppUnhealthy`, `ArgoCDAppSyncFailed`.
+platform. The health alerts — `ArgoCDAppUnhealthy`, `ArgoAppUnhealthy`, `ArgoCdAppUnhealthy` —
+derive from `argocd_app_info{health_status=...}`; `ArgoCDAppSyncFailed` usually derives from
+`argocd_app_sync_total{phase!="Succeeded"}`.
 Check your own rules for the exact name.
 
 # Investigate
@@ -36,12 +37,12 @@ Check your own rules for the exact name.
 
 # Common causes
 
-- A Deployment/StatefulSet whose new pods never become Ready — crash loop, failing
-  readiness probe, OOMKill, or an image that will not pull.
+- A Deployment whose new pods never become Ready — crash loop, failing readiness probe,
+  OOMKill, or an image that will not pull. Argo reports such a Deployment `Progressing` until
+  its `progressDeadlineSeconds` (600s by default) passes, and `Degraded` only once the
+  Deployment reports `ProgressDeadlineExceeded`.
 - A Job or hook (`PreSync`, `PostSync`, `SyncFail`) that failed; Argo marks the Application
   Degraded and, for `PreSync`, blocks the rest of the sync.
-- An Ingress or Service whose backing endpoints are empty, so Argo's built-in health check
-  for that kind reports Degraded.
 - A custom-resource health check (cert-manager `Certificate`, an operator CR) reporting a
   genuine problem in the operator's own domain.
 - A resource that was healthy but degraded later with no sync at all — an infrastructure
@@ -49,10 +50,10 @@ Check your own rules for the exact name.
 
 # Resolution
 
-- **If a sync caused it**, roll back to the previous history revision
-  (`argocd app rollback <app> <history-id>`) — reversible, and it isolates whether the
-  change is at fault. Then revert the commit in Git so self-heal or the next sync does not
-  reintroduce it.
+- **If a sync caused it**, revert the commit in Git and let Argo sync it. `argocd app
+  rollback <app> <history-id>` is faster, but Argo refuses it while automated sync is
+  enabled — disabling auto-sync to roll back is a stopgap, and the revert in Git is still the
+  fix.
 - **If nothing synced recently**, treat it as a workload incident and fix the child
   resource. A rollback will not help and wastes the window.
 - Re-run a failed hook Job only after understanding why it failed; hooks that mutate data

@@ -10,8 +10,9 @@ last_validated: "2026-08-02"
 
 # Symptom
 
-`kubectl -n <ns> get endpoints <svc>` shows `<none>`, or
-`kubectl -n <ns> get endpointslice -l kubernetes.io/service-name=<svc>` shows no addresses.
+`kubectl -n <ns> get endpointslice -l kubernetes.io/service-name=<svc>` shows no addresses,
+or only addresses with `ready: false` (`kubectl get endpoints`, deprecated since v1.33, shows
+`<none>`).
 Callers get `connection refused` (kube-proxy has no backend to forward to), the Ingress
 returns 502/503, and `TargetDown` fires for scrape targets behind that Service.
 
@@ -60,8 +61,9 @@ reachability are separate layers, and only the second one is broken.
 - For a Service with no selector by design, restore whatever controller writes its
   EndpointSlices.
 - Scale the workload back up if replicas are zero — and find out who scaled it, because a
-  surprise zero-replica Deployment is usually a symptom of something else (an HPA at
-  minimum zero, a failed rollout, a pruning event).
+  surprise zero-replica Deployment is usually a symptom of something else (a KEDA
+  ScaledObject or an HPA with `minReplicas: 0` scaling to zero, a failed rollout, a pruning
+  event).
 
 # Not covered
 

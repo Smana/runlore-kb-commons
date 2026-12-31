@@ -1,7 +1,7 @@
 ---
 type: Playbook
 title: PersistentVolumeClaim stuck Pending and never bound
-description: A PVC stays Pending so its pod cannot be scheduled - KubePodNotReady and KubePersistentVolumeErrors fire - because no StorageClass provisioner satisfies it, the class is missing, or capacity or topology constraints cannot be met.
+description: A PVC stays Pending so its pod cannot be scheduled and KubePodNotReady fires, because no StorageClass provisioner satisfies it, the class is missing, or capacity or topology constraints cannot be met.
 tags: [storage, pvc, persistentvolumeclaim, pending, unbound, storageclass, provisioner, csi, WaitForFirstConsumer, KubePersistentVolumeErrors, KubePodNotReady, KubeStatefulSetReplicasMismatch, FailedScheduling]
 timestamp: "2026-08-02"
 status: active
@@ -13,8 +13,8 @@ last_validated: "2026-08-02"
 `kubectl -n <ns> get pvc` shows `STATUS Pending` with no volume bound. The dependent pod
 sits in `Pending` with a `FailedScheduling` event mentioning
 `pod has unbound immediate PersistentVolumeClaims`, and `KubePodNotReady` /
-`KubeStatefulSetReplicasMismatch` fire. `KubePersistentVolumeErrors` fires when provisioning
-actively failed rather than merely waiting.
+`KubeStatefulSetReplicasMismatch` fire. `KubePersistentVolumeErrors` does not: it reads the
+phase of PersistentVolumes, and a claim that never bound has none.
 
 **One benign case to rule out first**: with `volumeBindingMode: WaitForFirstConsumer`, a PVC
 is *supposed* to stay Pending until a pod that uses it is scheduled. Pending PVC + no pod
@@ -27,7 +27,8 @@ referencing it = normal, not an incident.
    error).
 2. `kubectl get storageclass` — does the class the PVC names exist? Is there a default class
    (`storageclass.kubernetes.io/is-default-class: "true"`) for a PVC that names none? A
-   cluster with no default class leaves every class-less PVC Pending forever.
+   class-less PVC waits until a default class exists, and is then assigned it
+   retroactively.
 3. `kubectl -n <ns> get pvc <pvc> -o yaml` — read `spec.storageClassName`,
    `spec.accessModes`, `spec.resources.requests.storage`, and any `selector`. An
    `accessModes: [ReadWriteMany]` request against a block-storage provisioner that only

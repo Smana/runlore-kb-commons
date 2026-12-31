@@ -33,8 +33,8 @@ Error: configmap "<name>" not found
 ```
 
 The middle one is the interesting case and the one people misread. The object exists; one
-key inside it does not. That is not a typo pattern — it is the signature of a **partial
-write**, where whatever produces that Secret got halfway and stopped.
+key inside it does not. When a controller generates that Secret, this is often a **partial
+write** — the producer got halfway and stopped — rather than a typo in the pod spec.
 
 `CreateContainerConfigError` means the kubelet failed to build the config (missing
 key/object). `CreateContainerError` means the runtime refused the create call for another

@@ -1,6 +1,6 @@
 ---
 type: Playbook
-title: Node under disk pressure evicting pods and refusing image pulls
+title: Node DiskPressure evicting pods and tainting the node against new ones
 description: A node reports DiskPressure so the kubelet evicts pods and garbage-collects images; NodeFilesystemAlmostOutOfSpace or NodeFilesystemFilesFillingUp fires and new pods cannot start on that node.
 tags: [node, disk, DiskPressure, eviction, Evicted, ephemeral-storage, emptyDir, image-gc, containerd, inodes, logs, NodeFilesystemAlmostOutOfSpace, NodeFilesystemSpaceFillingUp, NodeFilesystemFilesFillingUp, NodeFilesystemAlmostOutOfFiles, KubeNodeNotReady, KubePodNotReady]
 timestamp: "2026-08-02"
@@ -17,7 +17,9 @@ mixin fires `NodeFilesystemAlmostOutOfSpace` / `NodeFilesystemSpaceFillingUp`, a
 
 Secondary effects that look unrelated: image pulls start failing on that node only, and the
 kubelet aggressively garbage-collects images, so pods that used to start instantly now pull
-every time. If pressure keeps rising the node goes `NotReady`.
+every time. The node is tainted `node.kubernetes.io/disk-pressure:NoSchedule`, so new pods
+stop landing there. If the disk fills completely the runtime itself can fail and the node can
+go `NotReady`.
 
 **Inode exhaustion is the version people miss** — `df -h` shows free space while every write
 fails.
@@ -32,9 +34,9 @@ fails.
    container runtime root and `/var/log` are the usual ones, and they are often separate
    filesystems.
 3. Rank ephemeral-storage consumers:
-   `kubectl top pods -A` does **not** show ephemeral storage. Use
-   `kubelet_volume_stats_*` for volumes, and the node's own `du` on the runtime and log
-   directories, to find the consumer.
+   `kubectl top pods -A` does **not** show ephemeral storage, and `kubelet_volume_stats_*`
+   covers PVC-backed volumes only. The kubelet's summary API reports per-pod ephemeral usage:
+   `kubectl get --raw "/api/v1/nodes/<node>/proxy/stats/summary" | jq '.pods[] | {pod: .podRef.name, bytes: ."ephemeral-storage".usedBytes}'`.
 4. Check whether pods declare `ephemeral-storage` requests/limits at all
    (`kubectl get pod <pod> -o jsonpath='{.spec.containers[*].resources}'`). Almost none do,
    which is why one pod can consume a whole node's disk without the scheduler noticing.
@@ -57,8 +59,9 @@ fails.
 
 # Resolution
 
-- **Reclaim space first** — reversible and immediate: prune unused images on the node, clear
-  rotated logs, delete completed/failed pods that still hold storage.
+- **Reclaim space first** — immediate, and nothing it removes is needed: prune unused
+  images on the node, clear rotated logs, delete completed/failed pods that still hold
+  storage.
 - Fix the producer: cap the offending container's log volume, set a `sizeLimit` on the
   `emptyDir`, or move scratch data to a PVC.
 - Set `ephemeral-storage` requests and limits on workloads that use real scratch space, so

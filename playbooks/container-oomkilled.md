@@ -30,7 +30,8 @@ Two shapes, and they need different fixes:
    `container_memory_working_set_bytes{namespace="<ns>",pod=~"<pod>.*",container!=""}`
    against
    `kube_pod_container_resource_limits{resource="memory",namespace="<ns>",pod=~"<pod>.*"}`.
-   Working set — not RSS, not cache — is what the kernel compares against the limit.
+   Working set (usage minus inactive file cache) is the closest series to what the OOM
+   killer acts on: RSS alone under-reads, total usage over-reads because cache is reclaimable.
 3. Look at the shape of the curve before the kill. A sawtooth that resets on each restart
    means a leak. A step change means a workload or config change.
 4. `kubectl -n <ns> get pod <pod> -o jsonpath='{.spec.containers[*].resources}'` — is the

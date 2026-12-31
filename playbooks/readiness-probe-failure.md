@@ -50,7 +50,9 @@ Zero restarts is what separates this from a crash loop. If restarts are climbing
   rotation exactly when they are needed.
 - The application binds `127.0.0.1` instead of `0.0.0.0`, so nothing outside the process
   namespace can reach it.
-- A NetworkPolicy or mesh sidecar that starts after the app blocks the kubelet's probe path.
+- A mesh sidecar that starts after the app, or rewrites the probe. A NetworkPolicy cannot
+  cause this: the API always allows traffic from the pod's own node, where the kubelet
+  probes from.
 
 # Resolution
 

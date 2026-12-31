@@ -80,7 +80,7 @@ DaemonSet — which, as below, is the case that cannot resolve itself.
 
 # Resolution
 
-- **Reversible first — get the workload running elsewhere.** Delete the stuck pod so it
+- **First, get the workload running elsewhere.** Delete the stuck pod so it
   reschedules; the container never started, so no in-flight work is lost — but confirm a
   controller owns it first. A bare Pod, or a Job pod that has used up its `backoffLimit`,
   does not come back when you delete it. Cordoning the affected node stops new pods landing

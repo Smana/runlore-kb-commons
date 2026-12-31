@@ -1,7 +1,7 @@
 ---
 type: Playbook
 title: Node autoscaler fails to provision capacity so pods stay Pending
-description: Pods stay Pending for lack of capacity and no node ever appears, because the autoscaler decided it could not provision - no instance type satisfies the pod, a NodePool or node group limit is reached, or the cloud API refused with insufficient capacity or a quota error. The scheduler's FailedScheduling event never explains this; the decision only exists in the autoscaler's own status and logs.
+description: Pods stay Pending for lack of capacity and no node ever appears, because the autoscaler decided it could not provision - no instance type satisfies the pod, a NodePool or node group limit is reached, or the cloud API refused with insufficient capacity or a quota error. The scheduler's FailedScheduling event never explains this; the autoscaler's own pod events (Karpenter FailedScheduling, cluster-autoscaler NotTriggerScaleUp), status and logs do.
 tags: [karpenter, cluster-autoscaler, autoscaling, nodepool, nodeclaim, nodeclass, provisioner, node-group, capacity, instance-type, spot, quota, limits, insufficient-capacity, FailedScheduling, pending, unschedulable, KubePodNotReady, KubeDeploymentReplicasMismatch, KubeStatefulSetReplicasMismatch]
 timestamp: "2026-08-03"
 status: active
@@ -15,8 +15,8 @@ Pods sit `Pending` with a `FailedScheduling` event reporting a capacity shortage
 
 That second half is what makes this its own failure. The scheduler has no visibility into
 provisioning, so its event repeats the same shortage forever and never says why capacity was
-not added. The decision — and the reason for it — exists in exactly one place: the
-autoscaler's own status and logs.
+not added. The decision — and the reason for it — comes from the autoscaler: the events it
+writes on the pod, its own status, and its logs.
 
 Neither Karpenter nor cluster-autoscaler ships an upstream alert bundle. What fires is the
 generic workload mixin (`KubePodNotReady`, `KubeDeploymentReplicasMismatch`) plus whatever

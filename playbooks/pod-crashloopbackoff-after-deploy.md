@@ -2,7 +2,7 @@
 type: Playbook
 title: Pod in CrashLoopBackOff shortly after a deploy
 description: KubePodCrashLooping fires because a container exits repeatedly right after a new image or config landed; the kubelet backs off restarts and the Deployment never completes its rollout.
-tags: [pod, container, crashloopbackoff, restart, deploy, rollout, KubePodCrashLooping, KubeContainerWaiting, KubeDeploymentReplicasMismatch, KubeDeploymentRolloutStuck, exit-code]
+tags: [pod, container, crashloopbackoff, restart, deploy, rollout, KubePodCrashLooping, KubeDeploymentReplicasMismatch, KubeDeploymentRolloutStuck, exit-code]
 timestamp: "2026-08-02"
 status: active
 last_validated: "2026-08-02"
@@ -26,7 +26,8 @@ Secret, command args — usually landed in the preceding minutes.
    - `1` / `2` — application error; the logs have it.
    - `137` — SIGKILL. Check `Reason: OOMKilled` before assuming a crash.
    - `139` — SIGSEGV, native crash.
-   - `143` — SIGTERM; something asked it to stop.
+   - `143` — SIGTERM; something asked it to stop. A failing liveness probe is the usual
+     sender: look for `Liveness probe failed` events.
    - `0` with restarts — the process exits cleanly; a long-running container that returns 0
      still crash-loops. Usually a wrong `command`/`args` or a one-shot process in a
      Deployment.

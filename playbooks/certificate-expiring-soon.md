@@ -10,7 +10,7 @@ last_validated: "2026-08-02"
 
 # Symptom
 
-`CertManagerCertExpirySoon` fires (cert-manager mixin, from
+`CertManagerCertExpirySoon` fires (the community cert-manager mixin, from
 `certmanager_certificate_expiration_timestamp_seconds`) while the `Certificate` still reports
 `READY=True`. Nothing is broken yet — which is exactly why this gets ignored until it becomes
 an outage at a predictable moment.
@@ -30,9 +30,10 @@ The equivalent for the cluster's own PKI is `KubeletClientCertificateExpiration`
 3. Confirm which certificate is actually served, rather than trusting the object:
    `openssl s_client -connect <host>:443 -servername <host> </dev/null 2>/dev/null | openssl x509 -noout -dates`.
    A stale certificate served while the Secret is fresh means the consumer never reloaded.
-4. Compare the Secret's material with the Certificate's status
-   (`kubectl -n <ns> get secret <tls-secret> -o jsonpath='{.metadata.creationTimestamp}'` and
-   its annotations). A Secret older than the last renewal means the write is not landing.
+4. Read the certificate inside the Secret, not the Secret's metadata — renewal updates the
+   Secret in place, so its `creationTimestamp` never moves:
+   `kubectl -n <ns> get secret <tls-secret> -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate`.
+   An end date matching the old certificate means the write is not landing.
 5. `kubectl -n cert-manager logs -l app.kubernetes.io/name=cert-manager --tail=200` and check
    `CertManagerAbsent` — a controller that is not running renews nothing, silently.
 6. For manually managed certificates, there is no controller at all. Establish who owns the
@@ -59,9 +60,10 @@ The equivalent for the cluster's own PKI is `KubeletClientCertificateExpiration`
   once and is the highest-leverage action available.
 - If renewal is failing on the ACME chain, resolve that failure — expiry is just the clock
   running out on it.
-- Force a renewal once the cause is fixed (`cmctl renew <cert>` where available, or delete
-  the `CertificateRequest` to trigger a new one). Verify the Secret's material actually
-  changed rather than trusting the Ready condition.
+- Force a renewal once the cause is fixed: `cmctl renew <name> -n <ns>`. After a failed
+  issuance cert-manager waits 1 to 32 hours before retrying (by default), and `cmctl renew`
+  skips that wait. Verify the Secret's material actually changed rather than trusting the
+  Ready condition.
 - If the Secret is fresh but the served certificate is stale, restart or reload the consumer
   — and treat "does not reload certificates" as the real defect to fix.
 - Raise `renewBefore` so there is slack for retries; renewing at the last moment turns any

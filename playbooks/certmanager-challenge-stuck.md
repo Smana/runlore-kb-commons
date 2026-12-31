@@ -10,7 +10,7 @@ last_validated: "2026-08-02"
 
 # Symptom
 
-`CertManagerCertNotReady` fires (cert-manager mixin). `kubectl get certificate -A` shows
+`CertManagerCertNotReady` fires (the community cert-manager mixin). `kubectl get certificate -A` shows
 `READY=False`. Clients see a browser TLS warning or a wrong-certificate error because the
 Ingress falls back to a default certificate, and the target Secret either does not exist or
 still holds the previous one.
@@ -66,8 +66,9 @@ cert-manager's object chain is `Certificate → CertificateRequest → Order →
 - **Use the staging ACME endpoint while iterating.** Staging has far looser rate limits, and
   a debugging loop against production issuance is how a fixable problem becomes a
   multi-hour one.
-- Delete the failed `Order` (or the `CertificateRequest`) to force a fresh attempt **after**
-  fixing the cause. Deleting before fixing just consumes rate limit.
+- Trigger a fresh attempt **after** fixing the cause: `cmctl renew <name> -n <ns>`. A failed
+  issuance otherwise waits out cert-manager's backoff (1 to 32 hours by default). Retrying
+  before fixing just consumes rate limit.
 - If rate-limited, stop retrying and wait out the window. Nothing else works, and continued
   attempts extend it.
 

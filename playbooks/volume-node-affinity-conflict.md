@@ -47,8 +47,8 @@ replaced, a zone lost capacity, or a StatefulSet pod was rescheduled.
 - Pod affinity/nodeSelector added later that conflicts with the volume's zone (for example
   pinning to a node pool that exists in only one zone, while the volume is in another).
 - All nodes in the required zone are cordoned, tainted, or NotReady.
-- A `WaitForFirstConsumer` class was changed to `Immediate` later, so volumes were
-  provisioned in a zone chosen before the pod's constraints were known.
+- The StorageClass uses `volumeBindingMode: Immediate`, so volumes were provisioned in a
+  zone chosen before the pod's constraints were known.
 - Multi-zone StatefulSet where each replica's volume anchors it to a different zone, and one
   zone is unavailable.
 

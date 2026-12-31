@@ -11,7 +11,7 @@ last_validated: "2026-08-02"
 # Symptom
 
 Applications log `no such host`, `SERVFAIL`, `Temporary failure in name resolution`, or
-`i/o timeout` on DNS. The CoreDNS mixin alerts fire — `CoreDNSDown`, `CoreDNSErrorsHigh`,
+`i/o timeout` on DNS. The community CoreDNS mixin alerts fire — `CoreDNSDown`, `CoreDNSErrorsHigh`,
 `CoreDNSLatencyHigh`, `CoreDNSForwardErrorsHigh`, `CoreDNSForwardLatencyHigh`.
 
 DNS failures rarely look like DNS failures at the workload: they present as readiness
@@ -32,7 +32,8 @@ DNS or the network long before it points at any one application.
 3. `kubectl -n kube-system logs -l k8s-app=kube-dns --tail=200` — look for
    `plugin/errors`, `i/o timeout` on forwards, and `Loop ... detected` (a forward loop makes
    CoreDNS crash-loop on startup).
-4. Confirm the Service is backed: `kubectl -n kube-system get endpoints kube-dns`. Empty
+4. Confirm the Service is backed:
+   `kubectl -n kube-system get endpointslice -l kubernetes.io/service-name=kube-dns`. No ready
    endpoints means every lookup in the cluster fails regardless of CoreDNS's own health.
 5. `kubectl -n kube-system get configmap coredns -o yaml` — read the Corefile, especially
    the `forward . <upstream>` line and any `rewrite`/`hosts` stanzas. Check whether it was

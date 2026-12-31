@@ -40,11 +40,12 @@ is the *consumer's* alert: a pod stuck waiting on a connection secret that was n
    Synced and Ready with reasons, and the provider's raw API error is in the Synced message.
    That string is the answer most of the time — read it before inspecting anything else.
 2. If you started at a claim, walk down: claim → composite → managed resources. The claim's
-   `.spec.resourceRef` names the composite, the composite's `.spec.resourceRefs` lists the
-   leaves. A single failing leaf makes everything above it not-Ready with a generic message,
-   so **the top of the chain never tells you the cause.** If the Crossplane CLI is installed,
-   its trace subcommand renders the whole chain at once — check `crossplane --help` for the
-   exact spelling, which moved between releases.
+   `.spec.resourceRef` names the composite; the composite lists its leaves in
+   `.spec.crossplane.resourceRefs` (Crossplane v2) or `.spec.resourceRefs` (v1 and v2
+   legacy cluster-scoped XRs, the only ones that still have claims). A single failing leaf makes everything above it not-Ready with a generic message,
+   so **the top of the chain never tells you the cause.** The Crossplane CLI renders the
+   whole chain at once: `crossplane resource trace <kind> <name>` (v2), or
+   `crossplane beta trace` on v1 releases.
 3. Classify the provider error, because the four classes have different fixes:
    - **quota / limit exceeded** — nothing is misconfigured, you are at a cap. Often a
      per-principal cap that rotation grew quietly by leaving old objects behind.
@@ -98,7 +99,7 @@ is the *consumer's* alert: a pod stuck waiting on a connection secret that was n
   deleting it**, from its own usage record on the provider side rather than from its age or
   its name. These are live cloud objects, not Kubernetes ones: deleting the wrong one is an
   immediate outage in whatever still uses it, and no reconcile brings it back. Raising the
-  cap is the reversible move; deleting is not.
+  cap can be undone later; a deleted credential or key cannot.
 - Credentials — fix the ProviderConfig or the identity binding once; everything that provider
   owns recovers together.
 - Invalid or immutable field — correct it in Git. If the field is immutable externally, the

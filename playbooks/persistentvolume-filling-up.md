@@ -50,8 +50,9 @@ Downstream, the workload logs `no space left on device` and may crash-loop.
 
 # Resolution
 
-- **Reclaim space first** — it is reversible and usually enough to stop the bleeding: rotate
-  or delete old logs, trigger compaction, clear the cache directory, remove stale backups.
+- **Reclaim space first** — usually enough to stop the bleeding, and permanent, so confirm
+  each item is disposable: rotate or delete old logs, trigger compaction, clear the cache
+  directory, remove stale backups.
 - Restart the holder if deleted-but-open files are the cause; nothing else returns that
   space.
 - **Expand the volume** when the growth is legitimate: edit

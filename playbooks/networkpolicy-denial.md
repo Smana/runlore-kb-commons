@@ -47,8 +47,9 @@ and it broke for a whole namespace at once.
    label leaves a policy selecting nothing (allowing everything) or selecting the wrong pods
    (denying everything).
 7. For cross-namespace traffic, confirm the `namespaceSelector` matches the source
-   namespace's **labels**, not its name — unless the cluster sets the
-   `kubernetes.io/metadata.name` label, which most modern versions do.
+   namespace's **labels**, not its name. The control plane sets the immutable
+   `kubernetes.io/metadata.name` label on every namespace; select on it to target a
+   namespace by name.
 
 # Common causes
 
@@ -74,8 +75,9 @@ and it broke for a whole namespace at once.
 - **Do not delete the policy to unblock traffic.** Deleting it removes a security control
   that was added deliberately, and "temporarily" deleted policies are rarely restored. Add
   the narrow rule instead.
-- If probes are failing, confirm the kubelet's probe path is not policy-affected — node-to-
-  pod probe traffic is treated differently by different CNIs.
+- If probes are failing, NetworkPolicy is not the cause: the API always allows traffic from
+  the pod's own node, which is where the kubelet probes from. CNI-specific host or cluster-wide
+  policies are the exception to check.
 
 # Not covered
 

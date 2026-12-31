@@ -27,8 +27,8 @@ the same field, not a one-off drift.
    the other writer by field manager (an operator, a mutating webhook, the HPA, a mesh
    injector).
 3. `argocd app get <app> -o json` and check `status.conditions` for `ComparisonError` — a
-   comparison error means Argo could not *generate* the desired manifests, which looks like
-   OutOfSync but is a generation failure.
+   comparison error means Argo could not *generate* the desired manifests, and the sync
+   status reads `Unknown` rather than OutOfSync. It is a generation failure.
 4. `argocd app history <app>` — a growing history with no Git commits behind it means
    self-heal is syncing in a loop.
 5. Check `spec.syncPolicy` — `automated.selfHeal`, `automated.prune`, and any
@@ -49,7 +49,7 @@ the same field, not a one-off drift.
 - Two controllers own the object (a Flux Kustomization and an Argo Application both applying
   the same manifests) and fight over it.
 - `ComparisonError` from an unreachable Helm/Git source, a missing values file, or a plugin
-  that errors — the app is not really OutOfSync at all.
+  that errors — the sync status is `Unknown`, not OutOfSync.
 
 # Resolution
 

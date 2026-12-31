@@ -15,10 +15,11 @@ Pods on one node show `Status: Evicted` with a message like
 `MemoryPressure=True`. `NodeMemoryHighUtilization` (node-exporter mixin) and
 `KubePodNotReady` fire; the evicted pods' Deployments report replica mismatches.
 
-**The evicted pod is usually not the culprit.** The kubelet evicts by QoS class and by how
-far a pod exceeds its memory *request* — so a well-behaved `BestEffort` or `Burstable` pod is
-killed to make room for whichever neighbour actually consumed the node. Diagnosing the victim
-wastes the incident.
+**The evicted pod is usually not the culprit.** The kubelet ranks pods by whether their
+usage exceeds their memory *request*, then by Pod Priority, then by how far usage exceeds the
+request — so a pod with a small or missing request is killed to make room for whichever
+neighbour actually consumed the node. Diagnosing the victim wastes the incident. Node-pressure
+eviction ignores PodDisruptionBudgets, and at a hard threshold it uses a 0s grace period.
 
 # Investigate
 
@@ -33,8 +34,8 @@ wastes the incident.
    whose memory requests sum well below its capacity while usage is at capacity is
    overcommitted by design.
 4. Identify the QoS classes present
-   (`kubectl get pod <pod> -o jsonpath='{.status.qosClass}'`). Pods with no memory request at
-   all are `BestEffort` and are evicted first regardless of how little they use.
+   (`kubectl get pod <pod> -o jsonpath='{.status.qosClass}'`). A pod with no memory request
+   exceeds it with any usage at all, so it ranks first for eviction however little it uses.
 5. Check whether this node is different from its peers — a larger workload landed on it, a
    DaemonSet is heavier here, or `kube-reserved`/`system-reserved` are unset so the kubelet
    and runtime compete with pods for the same memory.
@@ -59,8 +60,8 @@ wastes the incident.
   the node. Requests are what schedule pods; limits only bound them.
 - Bring requests and limits closer together for critical workloads — a `Guaranteed` pod
   (request == limit) is evicted last.
-- Cordon the node and drain the top consumer if the pressure is live and needs to stop now;
-  reversible, and it moves the workload rather than killing arbitrary neighbours.
+- Cordon the node and move the top consumer off it if the pressure is live and needs to stop
+  now; that relocates one workload instead of letting the kubelet kill arbitrary neighbours.
 - Configure `kube-reserved` / `system-reserved` so the kubelet always has headroom. Without
   them, node pressure is a matter of when, not if.
 - Add capacity if the aggregate demand is legitimate — this is a sizing outcome, and worth

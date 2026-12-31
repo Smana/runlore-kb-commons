@@ -42,7 +42,7 @@ This entry does not diagnose any symptom. It decides what to blame, and then han
    applied rather than trusting the revision alone.
 5. **Read the revision the GitOps controller actually applied, not the branch head.** Flux
    exposes `.status.lastAppliedRevision` on Kustomizations; on HelmReleases that field is
-   gone from the v2 API — read the last entry of `.status.history` and, for a failed
+   gone from the v2 API — read the first entry of `.status.history` (newest first) and, for a failed
    attempt, `.status.lastAttemptedRevision`. Argo CD exposes `.status.sync.revision`, with
    the operation's start and finish times under `.status.operationState` and previously
    deployed revisions in `.status.history`. When a reconciler is stalled the cluster runs an

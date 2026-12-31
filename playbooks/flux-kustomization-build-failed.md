@@ -36,8 +36,9 @@ path** — the visible effect is usually "my change never showed up", not an err
 
 - A file listed in `kustomization.yaml` `resources:` was renamed or deleted in the same
   commit — the most common build failure by a wide margin.
-- A patch target (`patches[].target`) matches nothing after a rename, so kustomize errors
-  out rather than silently skipping.
+- A patch whose target was renamed. An inline strategic-merge patch fails the build
+  (`no resource matches strategic merge patch`); a `patches[].target` selector that matches
+  nothing is skipped silently, so the build stays green and the change never applies.
 - YAML indentation or a duplicate key in a new manifest.
 - The service account Flux impersonates lacks RBAC for a newly added kind.
 - An immutable field changed on an existing object (Deployment selector, Job template,
@@ -52,8 +53,9 @@ path** — the visible effect is usually "my change never showed up", not an err
   (`flux -n <ns> reconcile kustomization <name> --with-source`). Reverting is reversible and
   unblocks every other resource in the same path immediately.
 - Fix forward once the path is unblocked: restore the missing file, retarget the patch,
-  grant the missing RBAC, or delete-and-recreate the object with the immutable field change
-  (only when recreation is safe for that resource).
+  grant the missing RBAC, or let Flux recreate the object whose immutable field changed
+  (`.spec.force: true` replaces it when patching fails) — only when recreation is safe for
+  that resource.
 - If a webhook backend is down, restore the webhook rather than removing it — deleting a
   `ValidatingWebhookConfiguration` to unstick an apply is a security regression that tends
   to become permanent.

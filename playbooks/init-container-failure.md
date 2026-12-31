@@ -10,8 +10,7 @@ last_validated: "2026-08-02"
 
 # Symptom
 
-`kubectl get pods` shows a status of `Init:0/2`, `Init:Error`, `Init:CrashLoopBackOff`, or a
-long `PodInitializing`. `KubePodNotReady` fires. Init containers run **sequentially and to
+`kubectl get pods` shows a status of `Init:0/2`, `Init:Error`, or `Init:CrashLoopBackOff`. `KubePodNotReady` fires. Init containers run **sequentially and to
 completion before any app container starts**, so a single failing init container blocks the
 whole pod indefinitely — and the main container's logs are empty because it never ran.
 
@@ -28,8 +27,10 @@ The `Init:N/M` counter tells you exactly which one is stuck: the failing contain
    nothing.
 3. `kubectl -n <ns> describe pod <pod>` — the `Init Containers` block shows each one's state,
    exit code, and reason. Events cover mount and image failures that produce no logs.
-4. If it is waiting rather than failing (`PodInitializing` for minutes), ask what it is
-   waiting *for*: a dependency check loop, a lock, a leader election, a volume.
+4. If it is running rather than failing (`Init:0/N` for minutes, no restarts), ask what it
+   is waiting *for*: a dependency check loop, a lock, a leader election, a volume. A long
+   `PodInitializing` is different: the init containers finished and the app containers have
+   not started yet, usually because their image is still pulling.
 5. Check whether the init container images pull at all — `Init:ImagePullBackOff` is a
    registry problem, not an init-logic problem.
 
@@ -43,8 +44,8 @@ The `Init:N/M` counter tells you exactly which one is stuck: the failing contain
   auth, or on a token whose ServiceAccount lost its binding.
 - A permission error writing to a shared `emptyDir` after `runAsNonRoot`/`fsGroup` changed —
   the init container writes as one UID and the app container reads as another.
-- A missing ConfigMap/Secret referenced by the init container; the pod never leaves
-  `PodInitializing` and only events say why. A missing *key* inside an object that does
+- A missing ConfigMap/Secret referenced by the init container: `Init:CreateContainerConfigError`
+  for an env reference, or a pod stuck before init with `FailedMount` for a volume. A missing *key* inside an object that does
   exist is the `CreateContainerConfigError` playbook, applied to an init container.
 - Init container image tag wrong or not pushed.
 
