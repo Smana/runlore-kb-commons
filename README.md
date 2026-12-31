@@ -2,9 +2,10 @@
 
 A shared, vendor-neutral catalog of **generic** SRE playbooks in [OKF](https://github.com/GoogleCloudPlatform/knowledge-catalog)
 format, covering failure *classes* every Kubernetes platform hits: GitOps reconciliation
-failures, workload crash/OOM/probe problems, storage, networking, certificates, node health
-and autoscaling, the infrastructure control planes that provision what workloads depend on,
-and attributing a failure to the change that caused it.
+failures, workload crash, OOM, probe, rollout and batch problems, autoscaling, storage,
+networking, certificates and secrets, node health, the API server and admission, the
+infrastructure control planes that provision what workloads depend on, a few EKS-specific
+failures, and attributing a failure to the change that caused it.
 
 It exists so a fresh [RunLore](https://github.com/Smana/runlore) deployment has something to
 ground an investigation on **before** you have curated a single entry of your own.
@@ -18,10 +19,13 @@ catalog:
   dir: /var/lib/runlore/catalog          # your own catalog — curated from your incidents
   commons:
     url: https://github.com/Smana/runlore-kb-commons
-    branch: main
+    branch: main                         # or ref: <tag or full commit SHA>, not both
     interval: 24h
     dir: /var/lib/runlore/commons        # MUST differ from catalog.dir
 ```
+
+Track `branch: main` to get fixes as they merge, or pin `ref:` to a release tag and move it
+deliberately.
 
 Both roots are indexed together, so `kb_search` searches one index. Your own entries win
 scoring ties — this bundle is a floor, never competition. RunLore's curator never writes
@@ -62,7 +66,8 @@ and is not — so each entry states its own boundary rather than leaving that to
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). In short: entries must be generic, resource-less,
-vendor-neutral, and must state what they do not cover. CI runs `lore validate-kb` on every PR.
+vendor-neutral, and must state what they do not cover. CI runs `lore validate-kb` and
+`hack/check-entries.py` on every PR.
 
 ## License
 

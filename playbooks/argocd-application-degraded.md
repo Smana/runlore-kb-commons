@@ -1,71 +1,71 @@
 ---
 type: Playbook
-title: Argo CD Application health Degraded after a sync
-description: An Argo CD Application reports health Degraded (often with Synced status) because a managed resource is unhealthy; alerts such as ArgoCDAppUnhealthy or ArgoAppUnhealthy fire off argocd_app_info.
-tags: [argocd, argo-cd, application, gitops, degraded, sync, ArgoCDAppUnhealthy, ArgoAppUnhealthy, ArgoCdAppUnhealthy, ArgoCDAppSyncFailed, ComparisonError]
+title: Argo CD Application health Degraded, often with sync status Synced
+description: An Argo CD Application reports health Degraded, often while Synced, because one managed child resource is unhealthy (a Deployment past ProgressDeadlineExceeded, a failed hook Job, a custom resource health check); alerts such as ArgoCDAppUnhealthy fire off argocd_app_info.
+tags: [argocd, argo-cd, application, gitops, degraded, health, sync, ArgoCDAppUnhealthy, ArgoAppUnhealthy, ArgoCdAppUnhealthy, ArgoCDAppSyncFailed, ProgressDeadlineExceeded, hook, PreSync, PostSync, argocd_app_info]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-An Argo CD `Application` shows `Health: Degraded`. Note the common and confusing
-combination: **`Sync: Synced` + `Health: Degraded`** — Argo applied exactly what Git asked
-for, and the result is unhealthy. That is a workload problem wearing a GitOps costume.
+An Argo CD `Application` shows `Health: Degraded`. The common, confusing combination is
+**`Sync: Synced` + `Health: Degraded`**: Argo applied exactly what Git asked for and the result
+is unhealthy. That is a workload problem in GitOps clothing.
 
-Argo CD ships no canonical upstream Prometheus rule bundle, so the alert name varies by
-platform. The widely used community names all derive from `argocd_app_info{health_status=...}`:
-`ArgoCDAppUnhealthy`, `ArgoAppUnhealthy`, `ArgoCdAppUnhealthy`, `ArgoCDAppSyncFailed`.
-Check your own rules for the exact name.
+Argo CD ships no canonical alerting rules, so names vary: `ArgoCDAppUnhealthy`,
+`ArgoAppUnhealthy` or `ArgoCdAppUnhealthy` usually derive from
+`argocd_app_info{health_status="Degraded"}`, and `ArgoCDAppSyncFailed` from
+`argocd_app_sync_total{phase!="Succeeded"}`.
 
 # Investigate
 
-1. `argocd app get <app>` (or the UI resource tree) — Argo names the **specific child
-   resource** that is Degraded. Start there; the Application's own health is just an
-   aggregate.
-2. `argocd app history <app>` — did a sync land just before the degradation? Note the
-   revision to compare against.
-3. `argocd app diff <app> --revision <previous>` — the actual manifest delta that landed,
-   not the commit message's claim about it.
-4. Go to the named child resource and diagnose it as an ordinary Kubernetes object:
-   `kubectl -n <ns> describe <kind>/<name>`, its events, its pods' logs.
-5. `Health: Degraded` on a custom resource means Argo used a **custom health check** (a Lua
-   script in the `argocd-cm` ConfigMap, or a built-in for known CRDs). Read that check
-   before trusting the verdict — a stale health script reports Degraded on a healthy object.
+1. **Find the child at fault.** `gitops_resource_status` (kind `Application`) and
+   `gitops_tree` list the managed resources with their health; by hand, `argocd app get <app>`.
+   Application health is the worst of its immediate children, so one Degraded child is enough.
+2. **Did a sync land just before?** `what_changed` (name = the Application) shows recent
+   syncs and revisions; `source_diff` reads the manifest or app change between them. By hand,
+   `argocd app history <app>` and `argocd app diff <app> --revision <previous>`.
+3. **Diagnose the child as an ordinary object.** `pod_status`, `kube_events` and `pod_logs`
+   for a workload; `resource_spec` for its spec; `workload_ownership` to confirm which
+   Application owns it and whether it has drifted live.
+4. **Check whether a custom health check is deciding.** Degraded on a custom resource comes
+   from a built-in check for known CRDs or a Lua script under
+   `resource.customizations.health.<group>_<kind>` in the `argocd-cm` ConfigMap. A stale script
+   can report Degraded on a healthy object.
 
 # Common causes
 
-- A Deployment/StatefulSet whose new pods never become Ready — crash loop, failing
-  readiness probe, OOMKill, or an image that will not pull.
-- A Job or hook (`PreSync`, `PostSync`, `SyncFail`) that failed; Argo marks the Application
-  Degraded and, for `PreSync`, blocks the rest of the sync.
-- An Ingress or Service whose backing endpoints are empty, so Argo's built-in health check
-  for that kind reports Degraded.
-- A custom-resource health check (cert-manager `Certificate`, an operator CR) reporting a
-  genuine problem in the operator's own domain.
-- A resource that was healthy but degraded later with no sync at all — an infrastructure
-  event, not a deployment.
+- **A Deployment whose new pods never become Ready**: crash loop, failing readiness probe,
+  OOMKill, image that will not pull. Argo reports it `Progressing` until
+  `progressDeadlineSeconds` (600s by default) passes and `Degraded` only once the Deployment
+  reports `ProgressDeadlineExceeded`; see the rollout-stuck playbook.
+- **A failed hook** (`PreSync`, `Sync`, `PostSync`, `SyncFail` Job). A failed `PreSync` hook
+  also blocks the rest of the sync.
+- **A custom resource health check** reporting a real problem in the operator's domain (a
+  `Certificate` not Ready, an operator CR in error).
+- **Degradation with no sync at all**: an infrastructure event (node loss, dependency outage),
+  not a deployment.
+
+Not Degraded but often confused with it: a `LoadBalancer` Service or an Ingress stays
+`Progressing` until `status.loadBalancer.ingress` is populated, and a PVC until it is `Bound`.
 
 # Resolution
 
-- **If a sync caused it**, roll back to the previous history revision
-  (`argocd app rollback <app> <history-id>`) — reversible, and it isolates whether the
-  change is at fault. Then revert the commit in Git so self-heal or the next sync does not
-  reintroduce it.
-- **If nothing synced recently**, treat it as a workload incident and fix the child
-  resource. A rollback will not help and wastes the window.
-- Re-run a failed hook Job only after understanding why it failed; hooks that mutate data
-  are frequently not idempotent.
+- **If a sync caused it**, revert the commit in Git and let Argo sync it. `argocd app rollback
+  <app> <history-id>` is faster but Argo refuses it while automated sync is enabled; turning
+  auto-sync off to roll back is a stopgap, and the Git revert is still the fix.
+- **If nothing synced recently**, treat it as a workload incident and fix the child resource. A
+  rollback will not help.
+- **Re-run a failed hook** only after understanding why it failed; hooks that migrate data
+  are often not idempotent.
 
 # Not covered
 
-- **OutOfSync that never converges** — a sync-state problem, not a health problem; separate
-  playbook.
-- **Diagnosing the child workload.** This entry gets you to the resource at fault; the
-  crash-loop, OOM, probe, and image-pull playbooks take it from there.
-- **Flux.** Flux has no Application object and no equivalent aggregated health status.
-- **ApplicationSet generator problems**, app-of-apps ordering, and sync waves.
-- **Writing or fixing custom Lua health checks** — only recognising that one is in play.
-- The exact alerting rule to deploy; the names above are observed conventions, not an
-  upstream standard.
+- **OutOfSync that never converges**: a sync-state problem with its own playbook.
+- **Diagnosing the child workload** beyond naming it: the crash-loop, OOM, probe and
+  image-pull playbooks take over.
+- **Flux**, which has no Application object or aggregated health.
+- **ApplicationSet generators**, app-of-apps ordering and sync waves.
+- **Writing custom Lua health checks**, only recognising that one is in play.

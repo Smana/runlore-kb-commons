@@ -1,75 +1,83 @@
 ---
 type: Playbook
-title: Flux HelmRelease terminal state with retries exhausted or Stalled
-description: A Flux HelmRelease stops retrying entirely - RetriesExhausted, Stalled=True, or "install retries exhausted" - so FluxReconciliationFailure stays firing and further reconcile requests do nothing.
-tags: [flux, helmrelease, helm, helm-controller, gitops, stalled, RetriesExhausted, Stalled, FluxReconciliationFailure, remediation]
+title: Flux HelmRelease Stalled=True with reason RetriesExceeded, no longer retrying
+description: A Flux HelmRelease reports Stalled=True with reason RetriesExceeded ("Failed to upgrade after 1 attempt(s)"; "upgrade retries exhausted" in v2beta1), so helm-controller has stopped retrying, FluxReconciliationFailure stays firing and a plain flux reconcile does nothing.
+tags: [flux, helmrelease, helm, helm-controller, gitops, stalled, Stalled, RetriesExceeded, RetriesExhausted, FluxReconciliationFailure, remediation, retries, reset]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-`FluxReconciliationFailure` has been firing for a `HelmRelease` for far longer than one
-reconcile interval, and the status no longer changes. Tell-tale strings in
-`.status.conditions[]`:
+A `HelmRelease` has been `READY=False` far longer than one interval and its status no longer
+moves. The tell-tale conditions:
 
-- `reason: RetriesExhausted` — `upgrade retries exhausted` or `install retries exhausted`
-- `Stalled` condition present and `True`
-- `.status.installFailures` / `.status.upgradeFailures` at or above
-  `.spec.install.remediation.retries` / `.spec.upgrade.remediation.retries`
+- `Stalled=True`, reason `RetriesExceeded`, message such as
+  `Failed to upgrade after 1 attempt(s)` or `Failed to install after 1 attempt(s)` (the
+  v2beta1 API said `upgrade retries exhausted` / `install retries exhausted`).
+- `.status.installFailures` or `.status.upgradeFailures` at or above
+  `.spec.install.remediation.retries` / `.spec.upgrade.remediation.retries`.
 
-The distinguishing signal versus an ordinary failure: `flux reconcile` returns success but
-the status timestamp does not move. helm-controller has given up on purpose.
+The difference from an ordinary failure: `flux reconcile helmrelease` returns success but
+nothing changes. helm-controller has given up on purpose. Both retry counts default to `0`, so
+with default settings the **first** failure is already terminal.
 
 # Investigate
 
-1. `kubectl -n <ns> get helmrelease <name> -o yaml` — confirm the terminal marker above.
-   `Stalled=True` or `RetriesExhausted` is the whole distinction; without it you are looking
-   at a plain upgrade failure that is still retrying.
-2. Read `.status.conditions[].message` for the **original** Helm error. The terminal state
-   hides it behind a generic exhaustion message, but the first failure is what you must fix.
-3. `helm -n <ns> history <release>` — is the release itself wedged in `pending-upgrade` /
-   `pending-install` / `pending-rollback`? A pending Helm release is a separate blocker that
-   survives any Flux-side reset.
-4. `kubectl -n <ns> get helmrelease <name> -o jsonpath='{.spec.upgrade.remediation}'` — is
-   remediation configured at all, and does `strategy` say `rollback` or `uninstall`?
-   `uninstall` means a failed attempt removed the workloads.
-5. Check whether the release was suspended (`.spec.suspend: true`) — suspension also freezes
-   status and is trivially confused with stalling.
+1. **Confirm the terminal marker.** `gitops_resource_status` (kind `HelmRelease`); by hand,
+   `kubectl -n <ns> get helmrelease <name> -o yaml`. `Stalled=True` with `RetriesExceeded` is
+   the whole distinction; without it the release is still retrying and the upgrade-failed
+   playbook applies.
+2. **Recover the original Helm error.** The `Ready` and `Released` messages, and
+   `controller_logs` (controller `helm-controller`, filtered to the release), carry the first
+   failure. That is what needs fixing.
+3. **Check it is not suspended.** `resource_spec` shows `.spec.suspend` first. A suspended
+   release freezes its status too and is easily mistaken for a stalled one.
+4. **Read the remediation settings.** `resource_spec` again: `.spec.install.remediation`,
+   `.spec.upgrade.remediation` (`retries`, `strategy: rollback|uninstall`,
+   `remediateLastFailure`) and `.spec.upgrade.strategy`. An upgrade remediation of `uninstall`
+   means a failed attempt removed the release's workloads.
+5. **Check for a wedged Helm release.** `Released=False` with reason `PendingRelease`, or by
+   hand `helm -n <storage-ns> history <release>` ending in `pending-upgrade`,
+   `pending-install` or `pending-rollback`, is a separate blocker; see the Helm pending
+   playbook.
+6. **Name the change that started it.** `what_changed` and the first entry of
+   `.status.history` (newest first) give the revision that failed.
 
 # Common causes
 
-- The underlying failure was never fixed; retries simply ran out at the configured count.
-- A Helm release left in a `pending-*` state by a controller restart or a killed operation.
-  Helm refuses the next upgrade because it believes one is in flight.
-- `.spec.upgrade.remediation.retries` set low (or left at the default of 0 for install)
-  against a slow chart hook, so a transient timeout becomes terminal.
-- `remediation.strategy: uninstall` combined with a failing install, which deletes and
-  recreates the release each attempt and can destroy PVC-less state.
+- **The underlying failure was never fixed**; retries ran out at the configured count, which
+  by default is zero.
+- **A transient failure became terminal**: a hook that timed out once, a webhook that was
+  briefly unavailable, a CRD that was not yet established.
+- **A Helm release left `pending-*`** by a killed helm-controller pod. Current helm-controller
+  versions unlock a stale pending release by marking it `failed`; older ones and manual
+  `helm` runs do not.
 
 # Resolution
 
-1. **Fix the original error first.** Resetting the state without fixing the cause just
-   re-exhausts the retries and costs another interval.
-2. Clear a wedged Helm release if `helm history` showed a `pending-*` status — roll the
-   release back to the last deployed revision, or delete the pending release secret in the
-   release namespace so Helm stops seeing an in-flight operation.
-3. Force one fresh attempt from Flux:
-   `flux -n <ns> suspend helmrelease <name> && flux -n <ns> resume helmrelease <name>`.
-   The suspend/resume cycle resets the failure counters — plain `flux reconcile` does not.
-4. Watch `.status.conditions[]` through the next attempt. If it re-enters the terminal state
-   with the same message, the cause is still live; go back to step 1.
+1. **Fix the original error first.** Resetting without fixing the cause re-exhausts the
+   retries at once.
+2. **Reset the counters:** `flux -n <ns> reconcile helmrelease <name> --reset` (sets
+   `reconcile.fluxcd.io/resetAt`). `--force` (`reconcile.fluxcd.io/forceAt`) instead runs one
+   install or upgrade regardless of counts. A plain `flux reconcile` does neither. The counters
+   also reset on their own when the spec, the values or the chart version change, so a Git
+   revert or fix-forward commit clears them without a manual reset.
+3. **Watch the next attempt** with `gitops_resource_status`. Back in `Stalled` with the same
+   message means the cause is still live.
+4. **If transient failures keep stalling it**, raise `.spec.upgrade.remediation.retries` (and
+   `.spec.install.remediation.retries`) in Git rather than resetting by hand each time.
 
 # Not covered
 
-- **The first, still-retrying failure.** If `Stalled`/`RetriesExhausted` is absent, this is
-  the wrong entry — use the HelmRelease upgrade-failure playbook.
-- **Diagnosing the underlying Helm error.** This entry gets the controller retrying again;
-  it does not tell you why the chart failed.
-- **Argo CD.** Argo has no equivalent terminal remediation state; its retry behaviour lives
-  in `spec.syncPolicy.retry` and behaves differently.
-- **Suspended releases.** A HelmRelease with `.spec.suspend: true` is intentionally frozen,
-  not stalled. Resuming it without knowing who suspended it can re-apply a change someone
-  deliberately held back.
-- Kustomization stalling — the reconciler and the remediation model are different.
+- **The first, still-retrying failure** (`Stalled` absent): use the HelmRelease
+  upgrade-failed playbook.
+- **Diagnosing the Helm error itself.** This entry gets the controller retrying; the
+  upgrade-failed playbook explains why the chart failed.
+- **Clearing a `pending-*` release by hand**: the Helm pending playbook.
+- **Argo CD**, which has no terminal remediation state; its retries live in
+  `spec.syncPolicy.retry`.
+- **Suspended releases.** `.spec.suspend: true` is a deliberate freeze; resuming it without
+  knowing who suspended it can re-apply a change someone held back.
+- Kustomization stalling: a different reconciler and remediation model.

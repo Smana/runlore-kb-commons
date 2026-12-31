@@ -1,82 +1,76 @@
 ---
 type: Playbook
-title: Node NotReady or unreachable and its pods stop being rescheduled promptly
-description: KubeNodeNotReady, KubeNodeUnreachable or KubeletDown fires because a node stopped reporting Ready; its pods keep running invisibly for the eviction timeout before the control plane reschedules them.
-tags: [node, kubelet, NotReady, unreachable, taint, eviction, containerd, condition, KubeNodeNotReady, KubeNodeUnreachable, KubeletDown, KubeNodeReadinessFlapping, KubeletTooManyPods, KubePodNotReady]
+title: Node NotReady or Unknown (NodeStatusUnknown), its pods stranded until the unreachable taint evicts them
+description: KubeNodeNotReady, KubeNodeUnreachable or KubeletDown fires because a node stopped reporting Ready (kubelet silent, container runtime down, CNI not ready, instance failed); its pods keep showing Running for the 300s toleration before eviction, and StatefulSet pods stay Terminating.
+tags: [node, kubelet, NotReady, Unknown, NodeStatusUnknown, unreachable, taint, eviction, lease, containerd, NetworkPluginNotReady, out-of-service, instance-status, KubeNodeNotReady, KubeNodeUnreachable, KubeletDown, KubeNodeReadinessFlapping, KubePodNotReady]
 timestamp: "2026-08-02"
 status: active
-last_validated: "2026-08-02"
+last_validated: "2026-12-31"
 ---
 
 # Symptom
 
-`KubeNodeNotReady`, `KubeNodeUnreachable`, or `KubeletDown` fires (kubernetes-mixin).
-`kubectl get nodes` shows `NotReady` or `Unknown`.
-
-The important timing detail: when a node goes unreachable, its pods are **not** rescheduled
-immediately. The node gets a `node.kubernetes.io/unreachable` taint and pods with the default
-tolerations wait out `tolerationSeconds` (300s by default) before eviction. During that
-window pods show `Running` while being completely unreachable — capacity looks fine and
-traffic is being blackholed.
-
-`KubeNodeReadinessFlapping` is a distinct and worse signal: the node oscillates, so workloads
-are repeatedly evicted and rescheduled onto an unstable node.
+`KubeNodeNotReady`, `KubeNodeUnreachable` or `KubeletDown` (kubernetes-mixin) fires and the node
+shows `NotReady` or `Unknown`. Its pods are **not** rescheduled at once: the node is tainted
+`node.kubernetes.io/unreachable` (or `not-ready`), and pods with the default tolerations wait
+out `tolerationSeconds` (300s) first. During that window they show `Running` while traffic to
+them is blackholed. `KubeNodeReadinessFlapping` is worse: the node oscillates and workloads are
+evicted onto it again and again.
 
 # Investigate
 
-1. `kubectl describe node <node>` — the `Conditions` block names the actual problem:
-   `Ready=Unknown` with `NodeStatusUnknown` means the kubelet stopped reporting at all;
-   `Ready=False` with a message means the kubelet is alive and refusing to be ready
-   (container runtime down, network plugin not initialised, disk pressure).
-2. Note `LastHeartbeatTime` — how long ago did it stop? That fixes the incident's start time.
-3. `kubectl get nodes` for the whole cluster. **One node is a node incident; several at once
-   is an infrastructure or control-plane incident**, and the diagnosis is entirely different.
-4. Check for a pattern: same node pool, same zone, same instance type, same AMI/image
-   version, all recently created. Patterns point at the cause faster than any single node's
-   logs.
-5. If the node is reachable, look at the kubelet and container runtime on the host (their
-   service status and recent logs). If it is not reachable at all, this is an infrastructure
-   problem — the instance, its network, or its provider.
-6. `kubectl get pods -A -o wide --field-selector spec.nodeName=<node>` — what is stranded
-   there, and does anything on it hold a `local` PV or a singleton role?
+1. **Read the conditions.** `resource_spec` on the Node. `Ready=Unknown` with
+   `NodeStatusUnknown` means the kubelet stopped reporting; `Ready=False` with a message means
+   it is alive and refusing (runtime down, `NetworkPluginNotReady`, pressure). Check
+   `MemoryPressure`, `DiskPressure` and `PIDPressure` too.
+2. **Fix the start time from the Lease.** The kubelet renews its Lease in `kube-node-lease`
+   every 10s but posts node status only every 5 minutes when nothing changes, so
+   `resource_spec` on `Lease <node>` (`.spec.renewTime`) dates the incident, not
+   `LastHeartbeatTime`.
+3. **One node or several?** `query_metrics` on
+   `kube_node_status_condition{condition="Ready",status="true"} == 0`. One node is a node
+   incident; several at once is an infrastructure or control-plane incident.
+4. **Look for a pattern** across affected nodes: pool, zone, instance type, node image version,
+   age. Patterns point at the cause faster than one node's logs.
+5. **Ask the cloud about the instance.** The Node's `spec.providerID` carries the instance id;
+   `cloud_resource_health` with it returns instance and system status checks, and on a managed
+   node group its health issues. `cloud_what_changed` on the instance shows a termination or
+   stop call.
+6. **Read the node's events.** `kube_events` (object = the node): `NodeNotReady`, kubelet
+   restarts, `Rebooted`, `SystemOOM`.
+7. **List what is stranded.** `pod_status` for pods on that node: singletons, local PVs,
+   StatefulSet members.
 
 # Common causes
 
-- Node resource exhaustion — memory, PID, or disk — starving the kubelet itself. Check the
-  other conditions (`MemoryPressure`, `DiskPressure`, `PIDPressure`) before looking further.
-- Container runtime crashed or hung; the kubelet cannot report container status and goes
-  NotReady while the host is otherwise fine.
-- CNI plugin not initialised (`NetworkPluginNotReady`), typically on a freshly joined node
-  whose CNI DaemonSet has not landed or is failing.
-- The instance is gone or unhealthy at the infrastructure layer — terminated, hardware
-  failure, spot/preemptible reclaim.
-- Network partition between the node and the API server, or expired kubelet client
-  certificates (`KubeletClientCertificateExpiration` often precedes this).
-- Planned node replacement — an autoscaler scale-down or a rolling node upgrade that is
-  working as designed and simply looks alarming.
+- **Resource exhaustion starving the kubelet** (memory, PIDs, disk).
+- **Container runtime crashed or hung**: the host is fine, the kubelet cannot report.
+- **CNI not initialised** on a freshly joined node (`NetworkPluginNotReady`).
+- **The instance failed or vanished**: status check failure, hardware fault, spot reclaim,
+  terminated by hand.
+- **Network partition** to the API server, or expired kubelet client certificates.
+- **Planned replacement**: autoscaler scale-down or a rolling node upgrade working as designed.
 
 # Resolution
 
-- **Establish planned vs unplanned first.** A node being replaced by an autoscaler or an
-  upgrade needs no action, and intervening can make it worse.
-- For an unplanned single node: drain it (`kubectl drain <node> --ignore-daemonsets`) to move
-  workloads deliberately rather than waiting out the eviction timeout, then replace it. On
-  managed node pools, replacement is usually more reliable than repair.
-- Restore the container runtime or CNI if the node is reachable and the condition names one.
-- If several nodes are affected, stop treating nodes: look at the control plane, the CNI
-  DaemonSet, the node image version, or the cloud provider's status.
-- Reduce the blast radius for next time — `topologySpreadConstraints` and PodDisruptionBudgets
-  determine how much a single node's loss actually costs.
+- **Establish planned versus unplanned first.** A node being replaced needs no action.
+- **Unplanned single node:** drain it (`kubectl drain <node> --ignore-daemonsets`) to move
+  workloads now rather than waiting out the toleration, then replace it. On managed pools,
+  replacement beats repair.
+- **Restore the runtime or CNI** if the node is reachable and the condition names one.
+- **Several nodes:** stop treating nodes; look at the control plane, the CNI DaemonSet, the node
+  image version or the provider's status.
+- **StatefulSet pods do not move on their own**: on a shut-down node they stay `Terminating` and
+  their volumes stay attached. Once the node is confirmed powered off, the
+  `node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` taint force-deletes them and
+  detaches the volumes; remove the taint after recovery.
+- **Next time:** `topologySpreadConstraints` and PodDisruptionBudgets bound what one node's loss
+  costs.
 
 # Not covered
 
-- **Node resource pressure specifically.** `MemoryPressure` and `DiskPressure` evict pods
-  while the node stays Ready; those have their own playbooks and their own fixes.
-- **Pods that cannot be scheduled** because no node has room — a capacity problem, not a
-  node-health problem.
-- **Host-level operating system debugging**, kernel issues, and hardware diagnostics.
-- **Control-plane and etcd health**, even though it produces a similar many-nodes-NotReady
-  picture.
-- **Cloud provider instance lifecycle**, spot interruption handling, and autoscaler
-  configuration.
-- **Tuning `tolerationSeconds` or pod-eviction timeouts** for a workload.
+- **Memory or disk pressure while the node stays Ready**: their own playbooks.
+- **Pods Pending for lack of room**: the unschedulable and autoscaler playbooks.
+- **Host OS, kernel and hardware debugging.**
+- **Control-plane and etcd health**, which can look like many nodes NotReady.
+- Spot interruption handling and tuning `tolerationSeconds`.
